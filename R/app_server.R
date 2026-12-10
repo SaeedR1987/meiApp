@@ -43,8 +43,54 @@ app_server <- function(input, output, session) {
 
   # ---- Modules ----
   data_config <- app_data_config()
-  phrshiny::mod_phr_goals_server("goals", config = app_goals_config())
   phrshiny::mod_phr_data_import_server("data_import", data_config, lang_r)
+
+  # ---- Tool design ----
+  protocol_r <- phrshiny::phr_get_module_reactive("protocol", session)
+  phrshiny::mod_phr_tools_master_server(
+    "tools_master", tools = app_tool_definitions(),
+    editors_config = app_tools_editors_config(),
+    export_prefix = "mei_tools",
+    active_tab = shiny::reactive(input$tool_tabs)
+  )
+  phrshiny::mod_phr_tools_preview_server(
+    "tools_preview", tools = app_tool_definitions(),
+    active_tab = shiny::reactive(input$tool_tabs)
+  )
+
+  # Rebuild the tabset only when the set of added tools (or language) changes
+  tool_specs <- app_tool_picker_specs()
+  tool_flags_rv <- shiny::reactiveVal(NULL)
+  shiny::observe({
+    protocol <- protocol_r()
+    flags <- vapply(tool_specs, function(sp) isTRUE(protocol[[sp$present_field]]), logical(1))
+    if (!identical(shiny::isolate(tool_flags_rv()), flags)) tool_flags_rv(flags)
+  })
+
+  output$tool_tabs <- shiny::renderUI({
+    lang_r()
+    tool_flags_rv()
+    protocol <- shiny::isolate(protocol_r())
+    tabs <- list()
+    for (sp in tool_specs) {
+      if (isTRUE(protocol[[sp$present_field]])) {
+        tabs <- c(tabs, list(shiny::tabPanel(
+          phrutils::phr_txt(sp$tab_label), value = sp$role,
+          phrshiny::phr_info_panel(
+            phrutils::phr_txt("Tool added. Use the actions above to validate, contextualize and export it; the preview shows the form."),
+            title = phrutils::phr_txt(sp$tab_label)
+          )
+        )))
+      }
+    }
+    if (!length(tabs)) {
+      return(phrshiny::phr_info_panel(
+        phrutils::phr_txt("No tools added yet. Use the Tools selector above to add the RHS and/or CBS tool."),
+        title = phrutils::phr_txt("Tool Design")
+      ))
+    }
+    do.call(shiny::tabsetPanel, c(list(id = "tool_tabs"), tabs))
+  })
 
   # ---- Project save/load and shell (About, logs) ----
   save_project <- phrshiny::phr_project_files_server(

@@ -13,6 +13,7 @@ app_ui <- function(request) {
     # Top header: brand and global controls
     tags$header(
       class = "phr-header",
+      tags$img(src = "www/img/mei-logo.jpg", alt = "MEI", class = "phr-header__logo"),
       textOutput("app_title", container = tags$h1, inline = FALSE) |>
         htmltools::tagAppendAttributes(class = "phr-header__title"),
       div(
@@ -41,10 +42,30 @@ app_ui <- function(request) {
           collapsible = TRUE,
           fluid = TRUE,
 
-          tabPanel(textOutput("tab_title_goals", inline = TRUE), value = "goals",
-                   phrshiny::mod_phr_goals_ui("goals", config = app_goals_config())),
+          tabPanel(textOutput("tab_title_tool_design", inline = TRUE), value = "tool_design",
+                   phrshiny::mod_phr_tools_master_ui("tools_master", tools = app_tool_definitions()),
+                   shiny::div(
+                     style = "display:flex; gap:15px; align-items:stretch; padding:0 15px;",
+                     shiny::div(
+                       style = "flex:0 0 40%; min-width:0; position:relative; min-height:300px;",
+                       shiny::div(
+                         style = "position:absolute; top:0; right:0; bottom:0; left:0; overflow-y:auto; overflow-x:hidden;",
+                         uiOutput("tool_tabs")
+                       )
+                     ),
+                     shiny::div(
+                       style = "flex:1 1 0; min-width:0;",
+                       phrshiny::mod_phr_tools_preview_ui("tools_preview")
+                     )
+                   )),
+          tabPanel(textOutput("tab_title_planning", inline = TRUE), value = "planning",
+                   uiOutput("phr_ph_planning")),
           tabPanel(textOutput("tab_title_import", inline = TRUE), value = "import",
-                   phrshiny::mod_phr_data_import_ui("data_import"))
+                   phrshiny::mod_phr_data_import_ui("data_import")),
+          tabPanel(textOutput("tab_title_monitoring", inline = TRUE), value = "monitoring",
+                   uiOutput("phr_ph_monitoring")),
+          tabPanel(textOutput("tab_title_reporting", inline = TRUE), value = "reporting",
+                   uiOutput("phr_ph_reporting"))
         )
       )
     ),

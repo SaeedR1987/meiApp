@@ -21,6 +21,9 @@ Imports:
     phrutils,
     pkgload,
     R6,
+    readxl,
+    writexl,
+    zip,
     rlang,
     shiny,
     shinyFiles,
@@ -36,4 +39,4 @@ Config/testthat/edition: 3
 Encoding: UTF-8
 LazyData: true
 Roxygen: list(markdown = TRUE)
-RoxygenNote: 7.3.2
+Config/roxygen2/version: 8.1.2

@@ -54,7 +54,7 @@ app_context <- function() {
 # ==============================================================================
 # TODO: replace with a MEI-specific subclass of phr::SurveyProtocol if needed.
 app_new_protocol <- function() {
-  phr::SurveyProtocol$new(
+  MortalityProtocol$new(
     assessment_title = "MEI",
     country_name = "TBD",
     month_year = format(Sys.Date(), "%Y-%m-01")
@@ -68,7 +68,8 @@ app_new_protocol <- function() {
 # TODO: replace the placeholder with the real MEI data collection tools.
 app_tool_definitions <- function() {
   list(
-    list(name = "tool_household_v1", label = "Household", code = "household")
+    list(name = "tool_rhs_v1", label = "RHS", code = "rhs"),
+    list(name = "tool_cbs_v1", label = "CBS", code = "cbs")
   )
 }
 
@@ -77,7 +78,8 @@ app_tool_picker_specs <- function() {
     list(id = id, role = role, present_field = present, bank_tool = bank, tab_label = tab)
   }
   list(
-    s("tools_household", "tool_household_v1", ".tool_household", "household", "Household Survey")
+    s("tools_rhs", "tool_rhs_v1", ".tool_rhs", "rhs", "RHS Survey"),
+    s("tools_cbs", "tool_cbs_v1", ".tool_cbs", "cbs", "CBS Survey")
   )
 }
 
@@ -87,9 +89,9 @@ app_tool_picker_specs <- function() {
 # ==============================================================================
 app_tools_editors_config <- function() {
   phrshiny::phr_tools_editors_config(
-    core_lists = list(admin = c("admin1", "admin2")),
-    core_titles = c(admin = "Admin Areas"),
-    filter_lists = c("admin1", "admin2"),
+    core_lists = list(admin = c("zone", "village")),
+    core_titles = c(admin = "Locations"),
+    filter_lists = c("zone", "village"),
     sectoral_specs = list(),
     barrier_specs = list(),
     vaccination_specs = list(),
@@ -106,7 +108,7 @@ app_data_config <- function() {
   groups <- lapply(defs, function(d) list(
     id = d$name, title = d$label,
     slots = list(list(key = d$code, label = paste(d$label, "data"),
-                      class = "Data", link = FALSE, pattern = ""))
+                      class = "MortalityData", link = FALSE, pattern = ""))
   ))
   phrshiny::phr_data_config(
     groups = groups,
@@ -154,24 +156,39 @@ app_goals_state <- function(proto) {
   list(any = any_content)
 }
 
+app_tools_status <- function(ctx) {
+  p <- ctx$module("protocol")
+  if (is.null(p)) return("grey")
+  roles <- intersect(p$get_tool_names(), vapply(app_tool_definitions(), function(d) d$name, character(1)))
+  if (!length(roles)) return("red")
+  done <- phrshiny::phr_session_rv(ctx$session, "tools_complete", character(0))()
+  if (all(roles %in% done)) "green" else "yellow"
+}
+
 app_workflow <- function() {
   step <- phrshiny::phr_workflow_step
-  goals_status <- function(ctx) {
-    p <- ctx$module("protocol")
-    if (is.null(p)) return("grey")
-    if (!isTRUE(app_goals_state(p)$any)) "red"
-    else if (isTRUE(app_goals_complete_rv(ctx$session)())) "green" else "yellow"
-  }
   phrshiny::phr_workflow(
     steps = list(
-      step("goals", "Goals and Objectives",
-           "Define the assessment goals and objectives.",
-           "glyphicon-flag", status = goals_status),
+      step("tool_design", "Tool Design",
+           "Add the RHS and/or CBS tools, then validate and export them.",
+           "glyphicon-wrench", status = app_tools_status),
+      step("planning", "Planning and Sampling",
+           "Plan the assessment and design the sampling.",
+           "glyphicon-th-list", placeholder = TRUE),
       step("import", "Data Import", "Import the collected data.",
            "glyphicon-import",
-           status = function(ctx) if (length(ctx$module("datasets") %||% list())) "green" else "red")
+           status = function(ctx) if (length(ctx$module("datasets") %||% list())) "green" else "red"),
+      step("monitoring", "Data Monitoring and Quality",
+           "Monitor data collection progress and data quality.",
+           "glyphicon-eye-open", placeholder = TRUE),
+      step("reporting", "Reporting",
+           "Generate the assessment report.",
+           "glyphicon-file", placeholder = TRUE)
     ),
-    sidebar = list(list(value = "goals"), list(value = "import"))
+    sidebar = list(
+      list(value = "tool_design"), list(value = "planning"), list(value = "import"),
+      list(value = "monitoring"), list(value = "reporting")
+    )
   )
 }
 
