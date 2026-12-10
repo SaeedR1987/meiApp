@@ -105,15 +105,37 @@ app_tools_editors_config <- function() {
 # ==============================================================================
 app_data_config <- function() {
   defs <- app_tool_definitions()
-  groups <- lapply(defs, function(d) list(
-    id = d$name, title = d$label,
-    slots = list(list(key = d$code, label = paste(d$label, "data"),
-                      class = "MortalityData", link = FALSE, pattern = ""))
-  ))
+  slot <- function(key, label, class, link, pattern) {
+    list(key = key, label = label, class = class, link = link, pattern = pattern)
+  }
+  hh <- function(code) slot(paste0(code, "_household"), "Household data", MortalityData, FALSE, "household|hh|main")
+  roster <- function(code) slot(paste0(code, "_individual"), "Individual roster data", phr::IndividualData, TRUE, "roster|individual|member|person")
+  women <- function(code) slot(paste0(code, "_woman"), "Women individual data", phr::WomanIndividualData, TRUE, "wom[ae]n|repro")
+  deaths <- function(code) slot(paste0(code, "_death"), "Deaths individual data", phr::DeathIndividualData, TRUE, "death|mortal")
+
+  groups <- list(
+    list(id = "tool_rhs_v1", title = "RHS", tab = "RHS", shared_file = TRUE,
+         slots = list(hh("rhs"), roster("rhs"), women("rhs"), deaths("rhs"))),
+    list(id = "tool_cbs_v1", title = "CBS", tab = "CBS", shared_file = TRUE,
+         slots = list(hh("cbs"), women("cbs"), deaths("cbs")))
+  )
+
   phrshiny::phr_data_config(
     groups = groups,
     tools = defs,
-    uuid_patterns = c("uuid", "_uuid", "instanceID", "_id", "id")
+    link_names = c(rhs_individual = "roster", rhs_woman = "women", rhs_death = "deaths",
+                   cbs_woman = "women", cbs_death = "deaths"),
+    link_by_self = "uuid", link_by_other = "hh_uuid",
+    parent_class = "MortalityData",
+    uuid_patterns = c("uuid", "_uuid", "person_id", "individual_id", "instanceID", "_id", "hhid", "hh_id", "id"),
+    link_patterns = c("hh_uuid", "_parent_index", "parent_uuid", "_submission__uuid", "hhid", "hh_id"),
+    labels = list(
+      parent_data = "Household data",
+      link_id = "Household identifier",
+      shared_file_note = "Sheet of the household file",
+      load_parent_first = "Load the household data file first.",
+      import_help = "Select the survey file, then assign a sheet to each dataset type. Rows without a sheet are ignored."
+    )
   )
 }
 
@@ -165,6 +187,42 @@ app_tools_status <- function(ctx) {
   if (all(roles %in% done)) "green" else "yellow"
 }
 
+app_planning_state <- function(proto) {
+  has_rows <- function(field, member) {
+    x <- tryCatch(proto$get(field = field, member = member), error = function(e) NULL)
+    is.data.frame(x) && nrow(x) > 0L
+  }
+  list(
+    size_rows = has_rows("sample_object", "sample_table"),
+    drawn = has_rows("sampling_frame", "drawn_sample_full")
+  )
+}
+
+app_planning_status <- function(ctx) {
+  p <- ctx$module("protocol")
+  if (is.null(p)) return("grey")
+  st <- app_planning_state(p)
+  size_done <- phrshiny::phr_planning_complete_rv(ctx$session, "size")()
+  samp_done <- phrshiny::phr_planning_complete_rv(ctx$session, "sampling")()
+  size <- if (!st$size_rows) "red" else if (isTRUE(size_done)) "green" else "yellow"
+  samp <- if (!st$drawn) "red" else if (isTRUE(samp_done)) "green" else "yellow"
+  if (size == "green" && samp == "green") "green"
+  else if (size == "red" && samp == "red") "red" else "yellow"
+}
+
+# Calculators and sampling methods offered in Planning and Sampling.
+app_sample_size_config <- function() {
+  cals <- phrshiny::phr_default_sample_calculators()[c("rate", "plan")]
+  phrshiny::phr_sample_size_config(
+    calculators = cals,
+    site_methods = c("SRS - equal allocation" = "simple_random_even",
+                     "Cluster (PPS)" = "cluster"),
+    hh_methods = c("SRS" = "simple_random", "Systematic" = "systematic"),
+    site_method_designs = phrshiny::phr_default_site_method_designs(),
+    selected_calculators = names(cals)
+  )
+}
+
 app_workflow <- function() {
   step <- phrshiny::phr_workflow_step
   phrshiny::phr_workflow(
@@ -174,7 +232,7 @@ app_workflow <- function() {
            "glyphicon-wrench", status = app_tools_status),
       step("planning", "Planning and Sampling",
            "Plan the assessment and design the sampling.",
-           "glyphicon-th-list", placeholder = TRUE),
+           "glyphicon-th-list", status = app_planning_status),
       step("import", "Data Import", "Import the collected data.",
            "glyphicon-import",
            status = function(ctx) if (length(ctx$module("datasets") %||% list())) "green" else "red"),

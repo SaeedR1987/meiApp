@@ -59,7 +59,7 @@ app_ui <- function(request) {
                      )
                    )),
           tabPanel(textOutput("tab_title_planning", inline = TRUE), value = "planning",
-                   uiOutput("phr_ph_planning")),
+                   phrshiny::mod_phr_planning_sample_size_ui("planning_sample_size", config = app_sample_size_config())),
           tabPanel(textOutput("tab_title_import", inline = TRUE), value = "import",
                    phrshiny::mod_phr_data_import_ui("data_import")),
           tabPanel(textOutput("tab_title_monitoring", inline = TRUE), value = "monitoring",

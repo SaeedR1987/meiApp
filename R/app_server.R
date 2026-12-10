@@ -45,6 +45,15 @@ app_server <- function(input, output, session) {
   data_config <- app_data_config()
   phrshiny::mod_phr_data_import_server("data_import", data_config, lang_r)
 
+  # ---- Planning and sampling ----
+  phrshiny::mod_phr_planning_sample_size_server(
+    "planning_sample_size", lang_r = lang_r,
+    config = app_sample_size_config(),
+    complete_rv = function(session, which = c("size", "sampling")) {
+      phrshiny::phr_planning_complete_rv(session, match.arg(which))
+    }
+  )
+
   # ---- Tool design ----
   protocol_r <- phrshiny::phr_get_module_reactive("protocol", session)
   phrshiny::mod_phr_tools_master_server(

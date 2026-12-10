@@ -13,5 +13,16 @@ MortalityData <- R6::R6Class(
       super$initialize(...)
       invisible(self)
     }
+  ),
+  private = list(
+    # Datasets that can be linked to a mortality household dataset.
+    ..data_registry = function() {
+      list(
+        general = "Data",
+        roster = "IndividualData",
+        women = "WomanIndividualData",
+        deaths = "DeathIndividualData"
+      )
+    }
   )
 )
