@@ -3,6 +3,7 @@
 export(CBSTool)
 export(MortalityData)
 export(MortalityProtocol)
+export(MortalityReport)
 export(RHSTool)
 export(run_app)
 import(shiny)

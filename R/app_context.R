@@ -44,7 +44,8 @@ app_context <- function() {
     },
     settings = function() list(),
     livelihoods = NULL,
-    new_protocol = function() app_new_protocol()
+    new_protocol = function() app_new_protocol(),
+    new_report = function(protocol = NULL) MortalityReport$new(protocol = protocol)
   )
 }
 
@@ -241,7 +242,7 @@ app_workflow <- function() {
            "glyphicon-eye-open", placeholder = TRUE),
       step("reporting", "Reporting",
            "Generate the assessment report.",
-           "glyphicon-file", placeholder = TRUE)
+           "glyphicon-file")
     ),
     sidebar = list(
       list(value = "tool_design"), list(value = "planning"), list(value = "import"),

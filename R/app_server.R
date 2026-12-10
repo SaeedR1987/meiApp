@@ -32,14 +32,19 @@ app_server <- function(input, output, session) {
     stage = "init_session", session = session
   )
 
-  phrshiny::phr_startup_guard(app_label = ctx$app_label, expr =
+  phrshiny::phr_startup_guard(app_label = ctx$app_label, expr = {
+    protocol <- ctx$new_protocol()
     phrshiny::phr_set_module(module_name = "protocol",
-                             module_object = ctx$new_protocol(),
-                             session = session),
+                             module_object = protocol,
+                             session = session)
+    mei_session$set_report(ctx$new_report(protocol))
+  },
     stage = "new_protocol / set_module", session = session
   )
 
   phrshiny::phr_workflow_server(input, output, session, app_workflow(), mei_session, lang_r)
+
+  phrshiny::mod_phr_reporting_server("reporting", lang_r = lang_r)
 
   # ---- Modules ----
   data_config <- app_data_config()

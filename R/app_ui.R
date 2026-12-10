@@ -65,7 +65,7 @@ app_ui <- function(request) {
           tabPanel(textOutput("tab_title_monitoring", inline = TRUE), value = "monitoring",
                    uiOutput("phr_ph_monitoring")),
           tabPanel(textOutput("tab_title_reporting", inline = TRUE), value = "reporting",
-                   uiOutput("phr_ph_reporting"))
+                   phrshiny::mod_phr_reporting_ui("reporting"))
         )
       )
     ),
