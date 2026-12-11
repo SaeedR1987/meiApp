@@ -6,8 +6,10 @@ date: "`r format(Sys.Date(), '%d/%m/%y')`"
 params:
   location: "[Location]"
   author: "[Name]"
-  data_file: "CBS_Data.xlsx"
-  clean_file: "Clean_CBS_Data.RData"
+  cbs_household_data: ""          # data frame or path to an .rds of the household data (df_raw)
+  cbs_births_data: ""             # births data (df_preg)
+  cbs_deaths_data: ""             # deaths data (df_death)
+  cbs_migration_data: ""          # migration data (df_mig)
   surv_start: "2025-01-01"
   surv_end: "2025-06-30"
   surv_type: "Exhaustive"         # "Exhaustive" or "Sentinel"
@@ -16,6 +18,7 @@ params:
   prop_male: 0.50
   rate_unit: "per_10000_day"      # "per_10000_day" or "per_1000_year"
   age_max: 110
+  group: ""                       # household column used to group results (optional)
 format:
   html:
     embed-resources: true    # single self-contained file, shareable offline
@@ -43,8 +46,11 @@ invalid param falls back to its default and the render carries on; the
 
   location      text   report location (default "[Location]")
   author        text   report author (default "[Name]")
-  data_file     path   xlsx/csv with sheets death_rpt, preg_rpt, mig_rpt
-  clean_file    path   RData file written by the preparation section
+  cbs_household_data  data   household data (df_raw): a data frame or a path to
+                       an .rds file; supplied by the app
+  cbs_births_data     data   births data (df_preg), same form
+  cbs_deaths_data     data   deaths data (df_death), same form
+  cbs_migration_data  data   migration data (df_mig), same form
   surv_start    date   YYYY-MM-DD, start of the surveillance period
   surv_end      date   YYYY-MM-DD, end of the surveillance period
   surv_type     text   "Exhaustive" or "Sentinel" (selects the CI method)
@@ -54,7 +60,8 @@ invalid param falls back to its default and the render carries on; the
   prop_male     0-1    proportion male
   rate_unit     text   "per_10000_day" or "per_1000_year"
   age_max       number plausible maximum age for outlier checks
-
+  group         text   name of a household-data column used to group results
+                       (optional); empty = no grouped household summary
 1. Work through the chunks in order. Run each chunk interactively before rendering.
 2. Search for [EDIT] for the few lines that still depend on your form.
 3. Choices that used to be commented/uncommented (surveillance type, rate
@@ -98,15 +105,15 @@ p_load(here, magrittr, arsenal, gtsummary, rio, data.table, linelist, Hmisc,
 #| include: false
 
 ## give classic black/white axes for plots
-ggplot2::theme_set(theme_classic(base_size = 12))
+ggplot2::theme_set(ggplot2::theme_classic(base_size = 12))
 
 ## sets the theme in ggplot for epicurves
-epicurve_theme <- theme(
-  axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1),
-  legend.title = element_blank(),
+epicurve_theme <- ggplot2::theme(
+  axis.text.x = ggplot2::element_text(angle = 45, hjust = 1, vjust = 1),
+  legend.title = ggplot2::element_blank(),
   legend.position = "bottom",
-  panel.grid.major.x = element_line(color = "grey87", linetype = 3),
-  panel.grid.major.y = element_line(color = "grey87", linetype = 3))
+  panel.grid.major.x = ggplot2::element_line(color = "grey87", linetype = 3),
+  panel.grid.major.y = ggplot2::element_line(color = "grey87", linetype = 3))
 
 border_style = officer::fp_border(color = "black", width = 1)
 
@@ -132,8 +139,10 @@ options(tibble.print_max = 500)
 param_defaults <- list(
   location   = "[Location]",
   author     = "[Name]",
-  data_file  = "CBS_Data.xlsx",
-  clean_file = "Clean_CBS_Data.RData",
+  cbs_household_data = "",
+  cbs_births_data    = "",
+  cbs_deaths_data    = "",
+  cbs_migration_data = "",
   surv_start = "2025-01-01",
   surv_end   = "2025-06-30",
   surv_type  = "Exhaustive",
@@ -141,7 +150,8 @@ param_defaults <- list(
   prop_u5    = 0.20,
   prop_male  = 0.50,
   rate_unit  = "per_10000_day",
-  age_max    = 110)
+  age_max    = 110,
+  group      = "")
 
 if (!exists("params", inherits = TRUE)) params <- list()   # interactive use
 
@@ -197,12 +207,42 @@ get_num <- function(name, min = -Inf, max = Inf) {
 report_location <- get_text("location")
 report_author   <- get_text("author")
 
-## Data file (place in the same folder as this .qmd)
-data_file <- get_text("data_file")
+## Datasets are passed in by the app (data frames, or paths to .rds files).
+## Stops the render with a clear message when a required one is missing.
+read_param_data <- function(name, required = TRUE) {
+  v <- tryCatch(params[[name]], error = function(e) NULL)
+  if (is.data.frame(v)) return(v)
+  if (is.character(v) && length(v) == 1 && nzchar(v) && file.exists(v)) {
+    return(readRDS(v))
+  }
+  if (required) {
+    stop("Dataset param '", name, "' was not supplied. Import it in the ",
+         "app before generating this report.", call. = FALSE)
+  }
+  NULL
+}
 
-## Clean data file, written at the end of preparation and read by the report
-clean_file <- get_text("clean_file")
+## Household data (loaded for reference; the CBS analysis does not use it yet)
+df_raw <- read_param_data("cbs_household_data", required = FALSE)
 
+## Optional grouping column of the household data (`group` param). Column names
+## are cleaned like the data itself; unset or missing -> a single "All" group.
+group_var <- get_text("group")
+group_var <- if (is_blank(group_var)) "" else janitor::make_clean_names(group_var)
+if (!is.null(df_raw)) {
+  df_raw <- janitor::clean_names(df_raw)
+  if (nzchar(group_var) && group_var %in% names(df_raw)) {
+    df_raw$group <- dplyr::coalesce(stringr::str_squish(as.character(df_raw[[group_var]])),
+                                    "Unknown")
+  } else {
+    if (nzchar(group_var)) {
+      note_param(paste0("group column '", group_var,
+                        "' was not found in the household data; results are not grouped"))
+    }
+    df_raw$group <- "All"
+  }
+}
+has_group <- !is.null(df_raw) && dplyr::n_distinct(df_raw$group) > 1
 ## Surveillance period covered by this report
 surv_start <- get_date("surv_start")
 surv_end   <- get_date("surv_end")
@@ -228,7 +268,7 @@ surv_type <- get_choice("surv_type", c("Exhaustive", "Sentinel"))
 ## Population denominators: one row per zone (or sentinel site) and period.
 ## From the pop_table file (4 columns: zone, period_start, period_end, pop)
 ## when given and readable, otherwise the inline default table.
-df_pop_default <- tribble(~zone,  ~period_start, ~period_end, ~pop,
+df_pop_default <- tibble::tribble(~zone,  ~period_start, ~period_end, ~pop,
   "Zone A",  as.Date("2025-01-01"),  as.Date("2025-06-30"), 22870,
   "Zone B",  as.Date("2025-01-01"),  as.Date("2025-06-30"), 17753)
 
@@ -237,9 +277,9 @@ pop_table_path <- params[["pop_table"]]
 if (!is_blank(pop_table_path)) {
   if (file.exists(pop_table_path)) {
     df_pop <- tryCatch(
-      import(pop_table_path) %>%
-        clean_names() %>%
-        mutate_at(vars(matches("period")), as.Date),
+      rio::import(pop_table_path) %>%
+        janitor::clean_names() %>%
+        dplyr::mutate_at(dplyr::vars(tidyselect::matches("period")), as.Date),
       error = function(e) NULL)
     if (is.null(df_pop) || !all(c("zone", "period_start", "period_end", "pop")
                                 %in% names(df_pop)) || nrow(df_pop) == 0) {
@@ -286,14 +326,13 @@ age_max <- get_num("age_max", min = 1)
 cat("Parameters in effect\n")
 cat("  location   :", report_location, "\n")
 cat("  author     :", report_author, "\n")
-cat("  data_file  :", data_file, "\n")
-cat("  clean_file :", clean_file, "\n")
 cat("  period     :", format(surv_start), "to", format(surv_end), "\n")
 cat("  surv_type  :", surv_type, "\n")
 cat("  pop_table  :", if (is_blank(pop_table_path)) "(inline default)" else
                          pop_table_path, "\n")
 cat("  prop_u5    :", prop_u5, " prop_male:", prop_male, "\n")
 cat("  rate_unit  :", rate_unit, " age_max:", age_max, "\n")
+cat("  group      :", if (nzchar(group_var)) group_var else "(none)", "\n")
 if (length(param_notes)) {
   cat("Fell back to defaults:\n", paste0("  - ", param_notes, collapse = "\n"),
       "\n")
@@ -309,7 +348,7 @@ if (length(param_notes)) {
 ## When denominators are updated periodically, each zone-period row
 ## contributes its own person-time, so mid-period changes are captured.
 df_pt <- df_pop %>%
-  mutate(
+  dplyr::mutate(
     ## clip periods to the reporting window
     period_start = pmax(period_start, surv_start),
     period_end = pmin(period_end, surv_end),
@@ -350,27 +389,27 @@ df_pt
 #| label: import-death data
 #| include: false
 
-df_death <- import(data_file, which = "death_rpt") %>%
-  clean_names() %>%
-  remove_empty() %>%
-  rename(sex = death_sex) %>%
+df_death <- read_param_data("cbs_deaths_data") %>%
+  janitor::clean_names() %>%
+  janitor::remove_empty() %>%
+  dplyr::rename(sex = death_sex) %>%
   ## standardize every date column in one step; tolerates mixed formats
-  mutate_at(vars(matches("date")), linelist::guess_dates,
+  dplyr::mutate_at(dplyr::vars(tidyselect::matches("date")), linelist::guess_dates,
             error_tolerance = 1) %>%
-  mutate(across(matches("date"), ~as.Date(parse_date_time(.x, 
+  dplyr::mutate(dplyr::across(tidyselect::matches("date"), ~as.Date(lubridate::parse_date_time(.x, 
           orders = c("dmy", "ymd", "mdy", "dmy HM", "ymd HM"), 
           quiet = TRUE))),
     ## standardize text: trim spaces, consistent case
-    across(where(is.character), str_squish),
-    zone = str_to_title(zone),      # [EDIT] reporting site/zone variable
+    dplyr::across(tidyselect::where(is.character), stringr::str_squish),
+    zone = stringr::str_to_title(zone),      # [EDIT] reporting site/zone variable
     ## 999 = don't know -> NA
-    death_age_y = na_if(death_age_y, 999),
-    death_age_m = na_if(death_age_m, 999),
-    sex = factor(na_if(sex, "ND"), levels = c("Male", "Female")),
+    death_age_y = dplyr::na_if(death_age_y, 999),
+    death_age_m = dplyr::na_if(death_age_m, 999),
+    sex = factor(dplyr::na_if(sex, "ND"), levels = c("Male", "Female")),
     ## age in years as decimal; <5s recorded in months
-    age = round(case_when(death_age_y == 0 ~ death_age_m/12,
+    age = round(dplyr::case_when(death_age_y == 0 ~ death_age_m/12,
                           TRUE ~ death_age_y), digits = 2),
-    u5 = case_when(age < 5 ~ 1, TRUE ~ 0),
+    u5 = dplyr::case_when(age < 5 ~ 1, TRUE ~ 0),
     age_grp = cut(age,
               breaks = c(-1, 4.99, 9, 14.99, 49, 64, 117),
               labels = c("0-4","5-9","10-14","15-49","50-64","65+")),
@@ -380,9 +419,9 @@ df_death <- import(data_file, which = "death_rpt") %>%
     death_place = factor(death_place),
     death_care = factor(death_care, levels = c("Yes", "No")),
     ## time variables for plots and period tables
-    month = floor_date(death_date, "month"),
-    epi_wk = date2week(death_date, floor_day = TRUE, factor = TRUE),
-    epi_date = week2date(epi_wk, floor_day = TRUE))
+    month = lubridate::floor_date(death_date, "month"),
+    epi_wk = aweek::date2week(death_date, floor_day = TRUE, factor = TRUE),
+    epi_date = aweek::week2date(epi_wk, floor_day = TRUE))
 
 # tabyl(df_death$death_cause)
 # tabyl(df_death$zone)
@@ -393,25 +432,25 @@ df_death <- import(data_file, which = "death_rpt") %>%
 #| label: import-birth data
 #| include: false
 
-df_preg <- import(data_file, which = "preg_rpt") %>%
-  clean_names() %>%
-  remove_empty() %>%
-  rename(sex = birth_sex) %>%
+df_preg <- read_param_data("cbs_births_data") %>%
+  janitor::clean_names() %>%
+  janitor::remove_empty() %>%
+  dplyr::rename(sex = birth_sex) %>%
   ## keep completed live births only
-  mutate(across(matches("date"), ~as.Date(parse_date_time(.x, 
+  dplyr::mutate(dplyr::across(tidyselect::matches("date"), ~as.Date(lubridate::parse_date_time(.x, 
          orders = c("dmy", "ymd", "mdy", "dmy HM", "ymd HM"), 
          quiet = TRUE))),
-    across(where(is.character), str_squish),
-    zone = str_to_title(zone),
-    sex = factor(na_if(sex, "ND"), levels = c("Male", "Female")),
+    dplyr::across(tidyselect::where(is.character), stringr::str_squish),
+    zone = stringr::str_to_title(zone),
+    sex = factor(dplyr::na_if(sex, "ND"), levels = c("Male", "Female")),
     ## [EDIT] delete if place of birth was not collected
     birth_place = factor(birth_place),
-    month = floor_date(birth_date, "month"),
-    epi_wk = date2week(birth_date, floor_day = TRUE, factor = TRUE),
-    epi_date = week2date(epi_wk, floor_day = TRUE))
+    month = lubridate::floor_date(birth_date, "month"),
+    epi_wk = aweek::date2week(birth_date, floor_day = TRUE, factor = TRUE),
+    epi_date = aweek::week2date(epi_wk, floor_day = TRUE))
 
 ## FIX: filter() had no data argument
-df_birth <- df_preg %>% filter(preg_stat == "Birth")
+df_birth <- df_preg %>% dplyr::filter(preg_stat == "Birth")
 
 
 # tabyl(df_preg$preg_stat)
@@ -425,30 +464,30 @@ df_birth <- df_preg %>% filter(preg_stat == "Birth")
 ## Migration events - used descriptively and to judge when population
 ## denominators need updating; the fixed denominators are not adjusted
 ## event by event. Large net migration -> update df_pop.
-df_mig <- import(data_file, which = "mig_rpt") %>%
-  clean_names() %>%
-  remove_empty() %>%
-  rename(sex = mig_sex,
+df_mig <- read_param_data("cbs_migration_data") %>%
+  janitor::clean_names() %>%
+  janitor::remove_empty() %>%
+  dplyr::rename(sex = mig_sex,
          age_y = mig_age_y,
          age_m = mig_age_m) %>%
-  mutate(across(matches("date"), ~as.Date(parse_date_time(.x, 
+  dplyr::mutate(dplyr::across(tidyselect::matches("date"), ~as.Date(lubridate::parse_date_time(.x, 
          orders = c("dmy", "ymd", "mdy", "dmy HM", "ymd HM"), 
          quiet = TRUE))),
-    across(where(is.character), str_squish),
-    zone = str_to_title(zone),
-    age_y = na_if(age_y, 999),
-    age_m = na_if(age_m, 999),
-    sex = factor(na_if(sex, "ND"), levels = c("Male", "Female")),
-    age = round(case_when(age_y == 0 ~ age_m/12,
+    dplyr::across(tidyselect::where(is.character), stringr::str_squish),
+    zone = stringr::str_to_title(zone),
+    age_y = dplyr::na_if(age_y, 999),
+    age_m = dplyr::na_if(age_m, 999),
+    sex = factor(dplyr::na_if(sex, "ND"), levels = c("Male", "Female")),
+    age = round(dplyr::case_when(age_y == 0 ~ age_m/12,
                           TRUE ~ age_y), digits = 2),
-    arrive = case_when(mig_type %in% c("Arrival", "Both") ~ 1, TRUE ~ 0),
-    depart = case_when(mig_type %in% c("Departure", "Both") ~ 1, TRUE ~ 0),
+    arrive = dplyr::case_when(mig_type %in% c("Arrival", "Both") ~ 1, TRUE ~ 0),
+    depart = dplyr::case_when(mig_type %in% c("Departure", "Both") ~ 1, TRUE ~ 0),
     ## persons missing/unaccounted for: vital status unknown
     ## (kidnapping, disappearance, detention, arrest)
-    missing_pp = case_when(
+    missing_pp = dplyr::case_when(
       depart_reas %in% c("Kidnapping/Disappearance") ~ 1, TRUE ~ 0),
     ## displacement flags
-    displaced = case_when(
+    displaced = dplyr::case_when(
       arrive_reas == "Displaced" | depart_reas == "Displaced" ~ 1,
       TRUE ~ 0))
 
@@ -472,14 +511,14 @@ df_mig <- import(data_file, which = "mig_rpt") %>%
 ## notified by two community workers, or entered twice from paper.
 ## Review get_dupes() output and remove confirmed duplicates at source.
 
-get_dupes(df_death, zone, sex, age, death_date)
-get_dupes(df_birth, zone, sex, birth_date)
-get_dupes(df_mig, zone, sex, age, mig_type)
+janitor::get_dupes(df_death, zone, sex, age, death_date)
+janitor::get_dupes(df_birth, zone, sex, birth_date)
+janitor::get_dupes(df_mig, zone, sex, age, mig_type)
 
 ## after review, drop exact duplicate rows
-df_death %<>% distinct()
-df_birth %<>% distinct()
-df_mig %<>% distinct()
+df_death %<>% dplyr::distinct()
+df_birth %<>% dplyr::distinct()
+df_mig %<>% dplyr::distinct()
 
 ```
 
@@ -489,20 +528,20 @@ df_mig %<>% distinct()
 
 ## Events recorded outside the surveillance period -> entry or date errors
 df_death %>%
-  filter(death_date < surv_start | death_date > surv_end) %>%
-  select(zone, sex, age, death_date)
+  dplyr::filter(death_date < surv_start | death_date > surv_end) %>%
+  dplyr::select(zone, sex, age, death_date)
 
 df_birth %>%
-  filter(birth_date < surv_start | birth_date > surv_end) %>%
-  select(zone, sex, birth_date)
+  dplyr::filter(birth_date < surv_start | birth_date > surv_end) %>%
+  dplyr::select(zone, sex, birth_date)
 
 df_mig %>%
-  filter(arrive_date < surv_start | arrive_date > surv_end |
+  dplyr::filter(arrive_date < surv_start | arrive_date > surv_end |
          depart_date < surv_start | depart_date > surv_end) %>%
-  select(zone, sex, arrive_date, depart_date)
+  dplyr::select(zone, sex, arrive_date, depart_date)
 
 ## Zones reporting events but absent from the denominator table
-df_death %>% filter(zone %!in% df_pop$zone) %>% tabyl(zone)
+df_death %>% dplyr::filter(zone %!in% df_pop$zone) %>% janitor::tabyl(zone)
 
 ```
 
@@ -511,8 +550,8 @@ df_death %>% filter(zone %!in% df_pop$zone) %>% tabyl(zone)
 #| include: false
 
 ## Implausible values
-df_death %>% filter(age > age_max | age < 0) %>% select(zone, age, death_date)
-df_mig %>% filter(age > age_max | age < 0) %>% select(zone, age)
+df_death %>% dplyr::filter(age > age_max | age < 0) %>% dplyr::select(zone, age, death_date)
+df_mig %>% dplyr::filter(age > age_max | age < 0) %>% dplyr::select(zone, age)
 
 ## Distribution checks: age heaping, extreme values
 hist(df_death$age, breaks = 50, main = "Age at Death", xlab = "Years")
@@ -521,10 +560,10 @@ summary(df_death$age)
 ## Reporting gaps: weeks with zero notifications may be silence, not
 ## absence of deaths -> check completeness of reporting by zone
 df_death %>%
-  count(zone, epi_wk) %>%
-  complete(zone, epi_wk, fill = list(n = 0)) %>%
-  filter(n == 0) %>%
-  count(zone, name = "weeks_no_report")
+  dplyr::count(zone, epi_wk) %>%
+  tidyr::complete(zone, epi_wk, fill = list(n = 0)) %>%
+  dplyr::filter(n == 0) %>%
+  dplyr::count(zone, name = "weeks_no_report")
 
 ```
 
@@ -534,30 +573,16 @@ df_death %>%
 
 ## Missingness by variable
 df_death %>%
-  summarise(across(c(age, sex, death_date, death_cause),
+  dplyr::summarise(dplyr::across(c(age, sex, death_date, death_cause),
                    ~sum(is.na(.)))) %>%
-  pivot_longer(everything(), names_to = "variable", values_to = "n_missing")
+  tidyr::pivot_longer(tidyselect::everything(), names_to = "variable", values_to = "n_missing")
 
 df_birth %>%
-  summarise(across(c(sex, birth_date), ~sum(is.na(.)))) %>%
-  pivot_longer(everything(), names_to = "variable", values_to = "n_missing")
+  dplyr::summarise(dplyr::across(c(sex, birth_date), ~sum(is.na(.)))) %>%
+  tidyr::pivot_longer(tidyselect::everything(), names_to = "variable", values_to = "n_missing")
 
 ## If missingness clusters by zone or notifier, follow up with supervision
-# df_death %>% group_by(zone) %>% summarise(p_miss = mean(is.na(death_cause)))
-
-```
-
-```{r}
-#| label: save-clean
-#| include: false
-
-## End of data preparation. Save the cleaned objects and denominators so the
-## report can be re-run without repeating the cleaning.
-save(df_death, df_birth, df_mig, df_pt,
-     pt_all, pt_u5, pt_m, pt_f, prop_u5, prop_male,
-     surv_start, surv_end, surv_days, rate_mult, rate_lab,
-     cbr_mult, surv_type, pop_on, report_location, report_author,
-     file = clean_file)
+# df_death %>% dplyr::group_by(zone) %>% dplyr::summarise(p_miss = mean(is.na(death_cause)))
 
 ```
 
@@ -572,7 +597,7 @@ data <- list("Deaths" = df_death,
              "Births" = df_birth,
              "Migration" = df_mig,
              "Denominators" = df_pt)
-export(data, paste0("Clean_CBS_Data_", Sys.Date(), ".xlsx"))
+rio::export(data, paste0("Clean_CBS_Data_", Sys.Date(), ".xlsx"))
 
 ```
 
@@ -586,17 +611,6 @@ export(data, paste0("Clean_CBS_Data_", Sys.Date(), ".xlsx"))
 
 Surveillance period `r format(surv_start, "%d %b %Y")` to `r format(surv_end, "%d %b %Y")` (`r surv_days` days). `r surv_type` surveillance: rates use fixed denominators (`r if (surv_type == "Sentinel") "the population enrolled in the sentinel sites" else "the total population per zone"`) multiplied by days under surveillance.
 
-```{r}
-#| label: load-clean
-#| include: false
-
-## Load the cleaned data prepared above. On a full render this simply reloads
-## what is already in memory; when working interactively, run this to populate
-## the session before running the report chunks.
-load(clean_file)
-
-```
-
 ## Deaths
 
 ### Characteristics by zone
@@ -606,12 +620,12 @@ load(clean_file)
 #| tbl-cap: Death Characteristics by Zone
 
 t1_death <- df_death %>%
-  select(zone, sex, age_grp, death_cause, death_place, death_care) %>%
-  tbl_summary(
+  dplyr::select(zone, sex, age_grp, death_cause, death_place, death_care) %>%
+  gtsummary::tbl_summary(
     by = zone,
-    statistic = list(all_categorical() ~ "{n} ({p}%)"),
-    digits = list(all_categorical() ~ c(0, 1)),
-    type = all_categorical() ~ "categorical",
+    statistic = list(gtsummary::all_categorical() ~ "{n} ({p}%)"),
+    digits = list(gtsummary::all_categorical() ~ c(0, 1)),
+    type = gtsummary::all_categorical() ~ "categorical",
     label = list(sex ~ "Sex",
                  age_grp ~ "Age Group",
                  death_cause ~ "Reported Cause",
@@ -619,9 +633,23 @@ t1_death <- df_death %>%
                  death_care ~ "Care Sought Before Death"),
     missing = "ifany",
     missing_text = "Missing") %>%
-  add_overall(last = TRUE) %>%
-  bold_labels()
+  gtsummary::add_overall(last = TRUE) %>%
+  gtsummary::bold_labels()
 t1_death
+
+```
+
+```{r}
+#| label: tbl-hh-group
+#| tbl-cap: Households by Group
+#| eval: !expr has_group
+
+## Optional: household counts per group, shown only when a `group` column of
+## the household data was chosen and has more than one value.
+df_raw %>%
+  dplyr::count(group, name = "Households") %>%
+  gt::gt() %>%
+  gt::cols_label(group = "Group")
 
 ```
 
@@ -632,15 +660,15 @@ t1_death
 #| fig-cap: Age and Sex of Deaths
 
 pyr_death <- df_death %>%
-  filter(!is.na(age_grp), !is.na(sex)) %>%
-  plot_age_pyramid(
+  dplyr::filter(!is.na(age_grp), !is.na(sex)) %>%
+  sitrep::plot_age_pyramid(
     age_group = age_grp,
     split_by = sex,
     proportional = TRUE,
     na.rm = TRUE) +
-  scale_fill_manual(values = c("#66C2A5", "#7570B3")) + #Color blind palette
-  labs(y = "Percent of Deaths", x = "Age Group") +
-  scale_y_continuous(labels = function(x) scales::percent_format()(abs(x))) +
+  ggplot2::scale_fill_manual(values = c("#66C2A5", "#7570B3")) + #Color blind palette
+  ggplot2::labs(y = "Percent of Deaths", x = "Age Group") +
+  ggplot2::scale_y_continuous(labels = function(x) scales::percent_format()(abs(x))) +
   epicurve_theme
 pyr_death
 
@@ -662,19 +690,19 @@ pyr_death
 ## applies. poisson.test() returns the estimate and CI already on the rate
 ## scale (events per person-day), so only rate_mult scaling is applied.
 if (surv_type == "Exhaustive") {
-mr_tab <- tibble(
+mr_tab <- tibble::tibble(
   Rate   = c("Crude", "Under-5", "Male", "Female"),
   Deaths = c(nrow(df_death),
              sum(df_death$u5, na.rm = TRUE),
              sum(df_death$sex == "Male", na.rm = TRUE),
              sum(df_death$sex == "Female", na.rm = TRUE)),
   ptime  = c(pt_all, pt_u5, pt_m, pt_f)) %>%
-  mutate(
-    est = map2(Deaths, ptime, ~ poisson.test(.x, .y)),
-    MR  = map_dbl(est, ~ .x$estimate) * rate_mult,
-    Low = map_dbl(est, ~ .x$conf.int[1]) * rate_mult,
-    Upp = map_dbl(est, ~ .x$conf.int[2]) * rate_mult) %>%
-  select(Rate, Deaths, MR, Low, Upp)
+  dplyr::mutate(
+    est = purrr::map2(Deaths, ptime, ~ poisson.test(.x, .y)),
+    MR  = purrr::map_dbl(est, ~ .x$estimate) * rate_mult,
+    Low = purrr::map_dbl(est, ~ .x$conf.int[1]) * rate_mult,
+    Upp = purrr::map_dbl(est, ~ .x$conf.int[2]) * rate_mult) %>%
+  dplyr::select(Rate, Deaths, MR, Low, Upp)
 
 } else {
 ## Option B: sentinel surveillance - design-aware CIs.
@@ -683,43 +711,43 @@ mr_tab <- tibble(
 ## site-level counts widen the CIs by the between-site overdispersion.
 ## Needs several sentinel sites; with very few, interpret CIs cautiously.
 df_site <- df_death %>%
-  group_by(zone) %>%
-  summarise(deaths = n(),
+  dplyr::group_by(zone) %>%
+  dplyr::summarise(deaths = dplyr::n(),
             deaths_u5 = sum(u5, na.rm = TRUE),
             deaths_m = sum(sex == "Male", na.rm = TRUE),
             deaths_f = sum(sex == "Female", na.rm = TRUE),
             .groups = "drop") %>%
-  right_join(df_pt %>% group_by(zone) %>%
-               summarise(across(c(ptime, ptime_u5, ptime_m, ptime_f), sum),
+  dplyr::right_join(df_pt %>% dplyr::group_by(zone) %>%
+               dplyr::summarise(dplyr::across(c(ptime, ptime_u5, ptime_m, ptime_f), sum),
                          .groups = "drop"),
              by = "zone") %>%
-  mutate(across(starts_with("deaths"), ~ replace_na(., 0)))
+  dplyr::mutate(dplyr::across(tidyselect::starts_with("deaths"), ~ tidyr::replace_na(., 0)))
 
-mr_tab <- tibble(
+mr_tab <- tibble::tibble(
   Rate = c("Crude", "Under-5", "Male", "Female"),
   d  = list(df_site$deaths, df_site$deaths_u5,
             df_site$deaths_m, df_site$deaths_f),
   pt = list(df_site$ptime, df_site$ptime_u5,
             df_site$ptime_m, df_site$ptime_f)) %>%
-  mutate(
-    mod = map2(d, pt, ~ glm(.x ~ 1, offset = log(.y),
+  dplyr::mutate(
+    mod = purrr::map2(d, pt, ~ glm(.x ~ 1, offset = log(.y),
                             family = quasipoisson())),
-    ci  = map(mod, ~ tidy(.x, exponentiate = TRUE, conf.int = TRUE)),
-    Deaths = map_dbl(d, sum),
-    MR  = map_dbl(ci, ~ .x$estimate)  * rate_mult,
-    Low = map_dbl(ci, ~ .x$conf.low)  * rate_mult,
-    Upp = map_dbl(ci, ~ .x$conf.high) * rate_mult) %>%
-  select(Rate, Deaths, MR, Low, Upp)
+    ci  = purrr::map(mod, ~ broom::tidy(.x, exponentiate = TRUE, conf.int = TRUE)),
+    Deaths = purrr::map_dbl(d, sum),
+    MR  = purrr::map_dbl(ci, ~ .x$estimate)  * rate_mult,
+    Low = purrr::map_dbl(ci, ~ .x$conf.low)  * rate_mult,
+    Upp = purrr::map_dbl(ci, ~ .x$conf.high) * rate_mult) %>%
+  dplyr::select(Rate, Deaths, MR, Low, Upp)
 }
 
 mr_tab %>%
-  gt() %>%
-  tab_header(title = "Mortality Rates") %>%
-  fmt_number(columns = c(MR, Low, Upp), decimals = 2) %>%
-  fmt_number(columns = Deaths, decimals = 0) %>%
-  cols_merge(columns = c(MR, Low, Upp),
+  gt::gt() %>%
+  gt::tab_header(title = "Mortality Rates") %>%
+  gt::fmt_number(columns = c(MR, Low, Upp), decimals = 2) %>%
+  gt::fmt_number(columns = Deaths, decimals = 0) %>%
+  gt::cols_merge(columns = c(MR, Low, Upp),
              pattern = "{1} ({2}, {3})") %>%
-  cols_label(MR = rate_lab)
+  gt::cols_label(MR = rate_lab)
 
 ```
 
@@ -739,16 +767,16 @@ mr_tab %>%
 ## Deaths per zone-month joined to person-days per zone-month.
 ## FIX: pop is the zone-period population in force at mid-month (pop_on()).
 df_mth <- df_death %>%
-  group_by(zone, month) %>%
-  summarise(deaths = n(),
+  dplyr::group_by(zone, month) %>%
+  dplyr::summarise(deaths = dplyr::n(),
             deaths_u5 = sum(u5, na.rm = TRUE), .groups = "drop") %>%
   ## expand to include months with zero deaths
-  complete(zone,
-           month = seq(floor_date(surv_start, "month"), surv_end,
+  tidyr::complete(zone,
+           month = seq(lubridate::floor_date(surv_start, "month"), surv_end,
                        by = "month"),
            fill = list(deaths = 0, deaths_u5 = 0)) %>%
-  mutate(pop = map2_dbl(zone, month + 14, pop_on),
-         days = days_in_month(month),
+  dplyr::mutate(pop = purrr::map2_dbl(zone, month + 14, pop_on),
+         days = lubridate::days_in_month(month),
          ptime = pop * days)
 
 ## Modeled CMR: intercept-only. Dividing person-time by rate_mult in the
@@ -757,22 +785,22 @@ df_mth <- df_death %>%
 mod_cmr <- glm(deaths ~ 1, offset = log(ptime/rate_mult),
                family = quasipoisson(), data = df_mth)
 
-tbl_regression(mod_cmr, exponentiate = TRUE, intercept = TRUE,
+gtsummary::tbl_regression(mod_cmr, exponentiate = TRUE, intercept = TRUE,
                label = list(`(Intercept)` ~ "Crude mortality rate")) %>%
-  modify_header(estimate ~ paste0("**", rate_lab, "**")) %>%
-  modify_column_hide(p.value)          # p-value not meaningful for a rate
+  gtsummary::modify_header(estimate ~ paste0("**", rate_lab, "**")) %>%
+  gtsummary::modify_column_hide(p.value)          # p-value not meaningful for a rate
 
 ## Rate ratio between zones (intercept hidden; each zone vs the first)
 mod_zone <- glm(deaths ~ zone, offset = log(ptime),
                 family = quasipoisson(), data = df_mth)
 
-tbl_regression(mod_zone, exponentiate = TRUE) %>%
-  modify_header(estimate ~ "**Rate Ratio**")
+gtsummary::tbl_regression(mod_zone, exponentiate = TRUE) %>%
+  gtsummary::modify_header(estimate ~ "**Rate Ratio**")
 
 ## Trend over time (rate ratio per month)
 # mod_trend <- glm(deaths ~ I(as.numeric(month)/30.44), offset = log(ptime),
 #                  family = quasipoisson(), data = df_mth)
-# tbl_regression(mod_trend, exponentiate = TRUE)
+# gtsummary::tbl_regression(mod_trend, exponentiate = TRUE)
 
 ## M:F rate ratio - the branch is chosen by surv_type.
 
@@ -780,7 +808,7 @@ tbl_regression(mod_zone, exponentiate = TRUE) %>%
 ## Two rows and two parameters leave no residual df, so the CIs are plain
 ## Poisson; appropriate only when all deaths in the population are counted.
 if (surv_type == "Exhaustive") {
-df_sex <- tibble(
+df_sex <- tibble::tibble(
   sex = c("Male", "Female"),
   deaths = c(sum(df_death$sex == "Male", na.rm = TRUE),
              sum(df_death$sex == "Female", na.rm = TRUE)),
@@ -794,23 +822,23 @@ mod_mf <- glm(deaths ~ sex, offset = log(ptime),
 ## The between-site scatter supplies the dispersion, widening the CI to
 ## reflect the clustered sample.
 df_sex <- df_death %>%
-  filter(!is.na(sex)) %>%
-  count(zone, sex, name = "deaths") %>%
-  complete(zone, sex, fill = list(deaths = 0)) %>%
-  left_join(df_pt %>% group_by(zone) %>%
-              summarise(ptime_m = sum(ptime_m), ptime_f = sum(ptime_f)),
+  dplyr::filter(!is.na(sex)) %>%
+  dplyr::count(zone, sex, name = "deaths") %>%
+  tidyr::complete(zone, sex, fill = list(deaths = 0)) %>%
+  dplyr::left_join(df_pt %>% dplyr::group_by(zone) %>%
+              dplyr::summarise(ptime_m = sum(ptime_m), ptime_f = sum(ptime_f)),
             by = "zone") %>%
-  mutate(ptime = case_when(sex == "Male" ~ ptime_m, TRUE ~ ptime_f),
+  dplyr::mutate(ptime = dplyr::case_when(sex == "Male" ~ ptime_m, TRUE ~ ptime_f),
          ## Female as reference so the Male row = male:female ratio,
          ## matching Option A
-         sex = fct_relevel(sex, "Female"))
+         sex = forcats::fct_relevel(sex, "Female"))
 
 mod_mf <- glm(deaths ~ sex, offset = log(ptime),
               family = quasipoisson(), data = df_sex)
 }
 
-tbl_regression(mod_mf, exponentiate = TRUE) %>%
-  modify_header(estimate ~ "**Rate Ratio**")
+gtsummary::tbl_regression(mod_mf, exponentiate = TRUE) %>%
+  gtsummary::modify_header(estimate ~ "**Rate Ratio**")
 ## Female is the reference (alphabetical), so the Male row = male:female ratio
 
 ```
@@ -822,21 +850,21 @@ tbl_regression(mod_mf, exponentiate = TRUE) %>%
 ## Rates by zone (exhaustive) or by sentinel site (sentinel).
 ## Point estimates only; overall CIs are in the table above.
 mr_zone <- df_death %>%
-  count(zone, name = "deaths") %>%
-  left_join(df_death %>% filter(u5 == 1) %>% count(zone, name = "deaths_u5"),
+  dplyr::count(zone, name = "deaths") %>%
+  dplyr::left_join(df_death %>% dplyr::filter(u5 == 1) %>% dplyr::count(zone, name = "deaths_u5"),
             by = "zone") %>%
-  left_join(df_pt %>% group_by(zone) %>%
-              summarise(ptime = sum(ptime), ptime_u5 = sum(ptime_u5)),
+  dplyr::left_join(df_pt %>% dplyr::group_by(zone) %>%
+              dplyr::summarise(ptime = sum(ptime), ptime_u5 = sum(ptime_u5)),
             by = "zone") %>%
-  mutate(deaths_u5 = replace_na(deaths_u5, 0),
+  dplyr::mutate(deaths_u5 = tidyr::replace_na(deaths_u5, 0),
          CMR = round(deaths/ptime * rate_mult, digits = 2),
          U5MR = round(deaths_u5/ptime_u5 * rate_mult, digits = 2)) %>%
-  select(Zone = zone, Deaths = deaths, CMR,
+  dplyr::select(Zone = zone, Deaths = deaths, CMR,
          `Deaths <5` = deaths_u5, U5MR) %>%
-  flextable() %>%
-  theme_booktabs() %>%
-  align(align = "center", j = 2:5, part = "all") %>%
-  bold(bold = TRUE, part = "header")
+  flextable::flextable() %>%
+  flextable::theme_booktabs() %>%
+  flextable::align(align = "center", j = 2:5, part = "all") %>%
+  flextable::bold(bold = TRUE, part = "header")
 mr_zone
 
 ```
@@ -850,25 +878,25 @@ mr_zone
 ## Weekly CMR and U5MR by zone
 ## FIX: pop is the zone-period population in force at mid-week (pop_on()).
 mr_wk <- df_death %>%
-  count(zone, epi_date, name = "deaths") %>%
-  left_join(df_death %>% filter(u5 == 1) %>%
-              count(zone, epi_date, name = "deaths_u5"),
+  dplyr::count(zone, epi_date, name = "deaths") %>%
+  dplyr::left_join(df_death %>% dplyr::filter(u5 == 1) %>%
+              dplyr::count(zone, epi_date, name = "deaths_u5"),
             by = c("zone", "epi_date")) %>%
-  mutate(pop = map2_dbl(zone, epi_date + 3, pop_on),
-         deaths_u5 = replace_na(deaths_u5, 0),
+  dplyr::mutate(pop = purrr::map2_dbl(zone, epi_date + 3, pop_on),
+         deaths_u5 = tidyr::replace_na(deaths_u5, 0),
          CMR = deaths/(pop * 7) * rate_mult,
          U5MR = deaths_u5/(pop * prop_u5 * 7) * rate_mult)
 
-mr_plot <- ggplot(mr_wk, aes(x = epi_date)) +
-  geom_area(aes(y = CMR, fill = "CMR"), alpha = 0.6) +
-  geom_area(aes(y = U5MR, fill = "U5MR"), alpha = 0.6) +
-  scale_fill_manual(values = # Color blind palette
+mr_plot <- ggplot2::ggplot(mr_wk, ggplot2::aes(x = epi_date)) +
+  ggplot2::geom_area(ggplot2::aes(y = CMR, fill = "CMR"), alpha = 0.6) +
+  ggplot2::geom_area(ggplot2::aes(y = U5MR, fill = "U5MR"), alpha = 0.6) +
+  ggplot2::scale_fill_manual(values = # Color blind palette
                    c("CMR" = "#66C2A5", "U5MR" = "#7570B3")) + 
-  scale_x_date(breaks = "1 month", date_labels = "%b %y", expand = c(0,0)) +
-  labs(x = "Week", y = rate_lab) +
+  ggplot2::scale_x_date(breaks = "1 month", date_labels = "%b %y", expand = c(0,0)) +
+  ggplot2::labs(x = "Week", y = rate_lab) +
   ## reference threshold - [EDIT] set to the context-relevant threshold
   # geom_hline(yintercept = 1, linetype = 2, color = "grey40") +
-  facet_wrap(~zone, ncol = 1) +
+  ggplot2::facet_wrap(~zone, ncol = 1) +
   epicurve_theme
 mr_plot
 
@@ -882,15 +910,15 @@ mr_plot
 #| fig-cap: Deaths by Week, Sex, and Zone
 
 epi_death <- df_death %>%
-  filter(!is.na(epi_date)) %>%
-  count(zone, epi_date, sex) %>%
-  ggplot(aes(x = epi_date, y = n, fill = sex)) +
-  geom_col(color = "white", linewidth = 0.1) +
-  scale_x_date(breaks = "1 month", date_labels = "%b %y", expand = c(0,0)) +
-  scale_y_continuous(expand = c(0,0)) +
-  scale_fill_manual(values = c("#66C2A5", "#7570B3")) + # Color blind palette
-  labs(x = "Week", y = "Deaths") +
-  facet_wrap(~zone, ncol = 1) +
+  dplyr::filter(!is.na(epi_date)) %>%
+  dplyr::count(zone, epi_date, sex) %>%
+  ggplot2::ggplot(ggplot2::aes(x = epi_date, y = n, fill = sex)) +
+  ggplot2::geom_col(color = "white", linewidth = 0.1) +
+  ggplot2::scale_x_date(breaks = "1 month", date_labels = "%b %y", expand = c(0,0)) +
+  ggplot2::scale_y_continuous(expand = c(0,0)) +
+  ggplot2::scale_fill_manual(values = c("#66C2A5", "#7570B3")) + # Color blind palette
+  ggplot2::labs(x = "Week", y = "Deaths") +
+  ggplot2::facet_wrap(~zone, ncol = 1) +
   epicurve_theme
 epi_death
 
@@ -906,19 +934,19 @@ epi_death
 
 ## FIX: live births only (df_birth), matching the birth rate below
 t1_birth <- df_birth %>%
-  select(zone, sex, birth_place) %>%
-  tbl_summary(
+  dplyr::select(zone, sex, birth_place) %>%
+  gtsummary::tbl_summary(
     by = zone,
-    statistic = list(all_categorical() ~ "{n} ({p}%)"),
-    digits = list(all_categorical() ~ c(0, 1)),
-    type = all_categorical() ~ "categorical",
+    statistic = list(gtsummary::all_categorical() ~ "{n} ({p}%)"),
+    digits = list(gtsummary::all_categorical() ~ c(0, 1)),
+    type = gtsummary::all_categorical() ~ "categorical",
     label = list(
       ## FIX: label for preg_stat removed; it is not in the table and newer gtsummary errors on it
       sex ~ "Sex",
       birth_place ~ "Place of Birth"),
     missing_text = "Missing") %>%
-  add_overall(last = TRUE) %>%
-  bold_labels()
+  gtsummary::add_overall(last = TRUE) %>%
+  gtsummary::bold_labels()
 t1_birth
 
 ## Crude birth rate per 1,000 population per year - the branch is chosen by
@@ -930,7 +958,7 @@ if (surv_type == "Exhaustive") {
 pt_birth <- poisson.test(nrow(df_birth), pt_all)
 names(pt_birth$conf.int) <- c("conf.low", "conf.high")
 
-cbr_tab <- tibble(
+cbr_tab <- tibble::tibble(
   Measure = "Crude birth rate",
   Births  = nrow(df_birth),                    # observed birth count
   Rate    = pt_birth$estimate * cbr_mult,      # per 1,000 / year
@@ -941,16 +969,16 @@ cbr_tab <- tibble(
 ## Option B: sentinel surveillance - design-aware CI from site-level birth
 ## counts (see the direct mortality rates chunk for the logic).
 df_bsite <- df_birth %>%
-  count(zone, name = "births") %>%
-  right_join(df_pt %>% group_by(zone) %>% summarise(ptime = sum(ptime)),
+  dplyr::count(zone, name = "births") %>%
+  dplyr::right_join(df_pt %>% dplyr::group_by(zone) %>% dplyr::summarise(ptime = sum(ptime)),
              by = "zone") %>%
-  mutate(births = replace_na(births, 0))
+  dplyr::mutate(births = tidyr::replace_na(births, 0))
 
 mod_cbr <- glm(births ~ 1, offset = log(ptime),
                family = quasipoisson(), data = df_bsite)
-ci_cbr <- tidy(mod_cbr, exponentiate = TRUE, conf.int = TRUE)
+ci_cbr <- broom::tidy(mod_cbr, exponentiate = TRUE, conf.int = TRUE)
 
-cbr_tab <- tibble(
+cbr_tab <- tibble::tibble(
   Measure = "Crude birth rate",
   Births  = sum(df_bsite$births),
   Rate    = ci_cbr$estimate  * cbr_mult,
@@ -959,13 +987,13 @@ cbr_tab <- tibble(
 }
 
 cbr_tab %>%
-  gt() %>%
-  tab_header(title = "Crude Birth Rate") %>%
-  fmt_number(columns = c(Rate, Low, Upp), decimals = 2) %>%
-  fmt_number(columns = Births, decimals = 0) %>%
-  cols_merge(columns = c(Rate, Low, Upp),
+  gt::gt() %>%
+  gt::tab_header(title = "Crude Birth Rate") %>%
+  gt::fmt_number(columns = c(Rate, Low, Upp), decimals = 2) %>%
+  gt::fmt_number(columns = Births, decimals = 0) %>%
+  gt::cols_merge(columns = c(Rate, Low, Upp),
              pattern = "{1} ({2}, {3})") %>%
-  cols_label(Rate = "Births / 1,000 / Year")
+  gt::cols_label(Rate = "Births / 1,000 / Year")
 
 ```
 
@@ -978,33 +1006,33 @@ cbr_tab %>%
 #| tbl-cap: Migration Events by Zone
 
 t1_mig <- df_mig %>%
-  select(zone, mig_type, sex, arrive_reas, depart_reas) %>%
-  tbl_summary(
+  dplyr::select(zone, mig_type, sex, arrive_reas, depart_reas) %>%
+  gtsummary::tbl_summary(
     by = zone,
-    statistic = list(all_categorical() ~ "{n} ({p}%)"),
-    digits = list(all_categorical() ~ c(0, 1)),
-    type = all_categorical() ~ "categorical",
+    statistic = list(gtsummary::all_categorical() ~ "{n} ({p}%)"),
+    digits = list(gtsummary::all_categorical() ~ c(0, 1)),
+    type = gtsummary::all_categorical() ~ "categorical",
     label = list(mig_type ~ "Type",
                  sex ~ "Sex",
                  arrive_reas ~ "Arrival Reason",
                  depart_reas ~ "Departure Reason"),
     missing = "no") %>%
-  add_overall(last = TRUE) %>%
-  bold_labels()
+  gtsummary::add_overall(last = TRUE) %>%
+  gtsummary::bold_labels()
 t1_mig
 
 ## Displaced and missing/unaccounted persons
 df_mig %>%
-  group_by(zone) %>%
-  summarise(nb_arrive = sum(arrive),
+  dplyr::group_by(zone) %>%
+  dplyr::summarise(nb_arrive = sum(arrive),
             nb_depart = sum(depart),
             nb_displaced = sum(displaced),
             nb_missing = sum(missing_pp)) %>%
-  gt() %>%
-  tab_header(title = "Displacement and Missing Persons") %>%
-  fmt_number(columns = c(nb_arrive, nb_depart, nb_displaced, nb_missing),
+  gt::gt() %>%
+  gt::tab_header(title = "Displacement and Missing Persons") %>%
+  gt::fmt_number(columns = c(nb_arrive, nb_depart, nb_displaced, nb_missing),
              decimals = 0) %>%
-  cols_label(zone = "Zone",
+  gt::cols_label(zone = "Zone",
              nb_arrive = "Arrivals",
              nb_depart = "Departures",
              nb_displaced = "Displaced",
@@ -1013,18 +1041,18 @@ df_mig %>%
 ## Net migration as a share of the denominator: if large (e.g. >10%),
 ## the population estimates in df_pop should be updated
 df_mig %>%
-  group_by(zone) %>%
-  summarise(net_mig = sum(arrive) - sum(depart)) %>%
+  dplyr::group_by(zone) %>%
+  dplyr::summarise(net_mig = sum(arrive) - sum(depart)) %>%
   ## FIX: person-days weighted mean population across the zone's periods
-  left_join(df_pt %>% group_by(zone) %>%
-              summarise(pop = weighted.mean(pop, days)),
+  dplyr::left_join(df_pt %>% dplyr::group_by(zone) %>%
+              dplyr::summarise(pop = weighted.mean(pop, days)),
             by = "zone") %>%
-  mutate(pct_pop = round(net_mig/pop * 100, digits = 1)) %>%
-  gt() %>%
-  tab_header(title = "Net Migration Relative to Population") %>%
-  fmt_number(columns = c(net_mig, pop), decimals = 0) %>%
-  fmt_number(columns = pct_pop, decimals = 1) %>%
-  cols_label(zone = "Zone",
+  dplyr::mutate(pct_pop = round(net_mig/pop * 100, digits = 1)) %>%
+  gt::gt() %>%
+  gt::tab_header(title = "Net Migration Relative to Population") %>%
+  gt::fmt_number(columns = c(net_mig, pop), decimals = 0) %>%
+  gt::fmt_number(columns = pct_pop, decimals = 1) %>%
+  gt::cols_label(zone = "Zone",
              net_mig = "Net Migration (% of Population)",
              pop = "Population",
              pct_pop = "% of Population")

@@ -50,6 +50,30 @@ app_server <- function(input, output, session) {
   data_config <- app_data_config()
   phrshiny::mod_phr_data_import_server("data_import", data_config, lang_r)
 
+  # Mirror imported datasets into the report's ..datasets (also covers dataset
+  # removal and project loads). Recreates the report if none is registered.
+  datasets_r <- phrshiny::phr_get_module_reactive("datasets", session)
+  report_r <- phrshiny::phr_get_module_reactive("report", session)
+  mod_report_group_server("report_group", report_r = report_r,
+                          datasets_r = datasets_r, lang_r = lang_r)
+  shiny::observe({
+    datasets <- datasets_r()
+    report <- report_r()
+    if (is.null(report)) {
+      mei_session$set_report(ctx$new_report(mei_session$get_module("protocol")))
+      return()
+    }
+    if (is.function(report$sync_datasets)) {
+      phrutils::phr_try(
+        report$sync_datasets(datasets),
+        origin = "app_server[sync report datasets]"
+      )
+    }
+  })
+
+  # ---- Assessment info ----
+  phrshiny::mod_phr_goals_server("goals", config = app_goals_config())
+
   # ---- Planning and sampling ----
   phrshiny::mod_phr_planning_sample_size_server(
     "planning_sample_size", lang_r = lang_r,

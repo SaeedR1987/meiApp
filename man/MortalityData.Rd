@@ -9,6 +9,13 @@ MEI-specific dataset for mortality surveys. Extends \link[phr:Data]{phr::Data}.
 \section{Super classes}{
 \code{\link[phr:Asset]{phr::Asset}} -> \code{\link[phr:Data]{phr::Data}} -> \code{MortalityData}
 }
+\section{Active bindings}{
+  \if{html}{\out{<div class="r6-active-bindings">}}
+  \describe{
+    \item{\code{.mortality_type}}{Survey type, \code{"rhs"} or \code{"cbs"} (read-only).}
+  }
+  \if{html}{\out{</div>}}
+}
 \section{Methods}{
 \subsection{Public methods}{
   \itemize{
@@ -44,13 +51,15 @@ MEI-specific dataset for mortality surveys. Extends \link[phr:Data]{phr::Data}.
   Create a new mortality dataset.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
-    \preformatted{MortalityData$new(...)}
+    \preformatted{MortalityData$new(..., mortality_type = c("rhs", "cbs"))}
     \if{html}{\out{</div>}}
   }
   \subsection{Arguments}{
     \if{html}{\out{<div class="arguments">}}
     \describe{
       \item{\code{...}}{Arguments passed to \code{phr::Data$new()}.}
+      \item{\code{mortality_type}}{Survey type of this dataset: \code{"rhs"} (retrospective
+household survey) or \code{"cbs"} (community-based surveillance).}
     }
     \if{html}{\out{</div>}}
   }

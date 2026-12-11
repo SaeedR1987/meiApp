@@ -42,6 +42,8 @@ app_ui <- function(request) {
           collapsible = TRUE,
           fluid = TRUE,
 
+          tabPanel(textOutput("tab_title_goals", inline = TRUE), value = "goals",
+                   phrshiny::mod_phr_goals_ui("goals", config = app_goals_config())),
           tabPanel(textOutput("tab_title_tool_design", inline = TRUE), value = "tool_design",
                    phrshiny::mod_phr_tools_master_ui("tools_master", tools = app_tool_definitions()),
                    shiny::div(
@@ -65,7 +67,10 @@ app_ui <- function(request) {
           tabPanel(textOutput("tab_title_monitoring", inline = TRUE), value = "monitoring",
                    uiOutput("phr_ph_monitoring")),
           tabPanel(textOutput("tab_title_reporting", inline = TRUE), value = "reporting",
-                   phrshiny::mod_phr_reporting_ui("reporting"))
+                   shiny::tagList(
+                     mod_report_group_ui("report_group"),
+                     phrshiny::mod_phr_reporting_ui("reporting")
+                   ))
         )
       )
     ),

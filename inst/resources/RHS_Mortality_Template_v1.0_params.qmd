@@ -6,8 +6,11 @@ date: "`r format(Sys.Date(), '%d/%m/%y')`"
 params:
   location: "[Location]"
   author: "[Name]"
-  data_file: "Survey_Data.xlsx"
-  clean_file: "Clean_Data.RData"
+  rhs_household_data: ""          # data frame or path to an .rds of the household data (df_raw)
+  rhs_roster_data: ""             # roster data (df_dem)
+  rhs_births_data: ""             # births data (df_preg)
+  rhs_deaths_data: ""             # deaths data (df_death)
+  rhs_migration_data: ""          # migration data (df_mig)
   recall_start: "2024-12-01"
   recall_end: "2025-06-30"
   design: "cluster"               # "cluster" or "simple"
@@ -17,6 +20,7 @@ params:
   age_max: 110
   keep_missing_persons: false     # true = missing persons contribute person-time to interview
   use_mid_interval_alt: false     # true = also show the mid-interval rate (no migration data)
+  group: ""                       # household column used to group results (optional)
 format:
   html:
     embed-resources: true    # single self-contained file, shareable offline
@@ -44,10 +48,12 @@ invalid param falls back to its default and the render carries on; the
 
   location      text   report location (default "[Location]")
   author        text   report author (default "[Name]")
-  data_file     path   xlsx/csv with sheets survey, ppl_rpt, preg_rpt,
-                       death_rpt, mig_rpt
-  clean_file    path   RData file written by the preparation section
-  recall_start  date   YYYY-MM-DD, start of the recall period
+  rhs_household_data  data   household data (df_raw): a data frame or a path to
+                       an .rds file; supplied by the app
+  rhs_roster_data     data   roster data (df_dem), same form
+  rhs_births_data     data   births data (df_preg), same form
+  rhs_deaths_data     data   deaths data (df_death), same form
+  rhs_migration_data  data   migration data (df_mig), same form  recall_start  date   YYYY-MM-DD, start of the recall period
   recall_end    date   YYYY-MM-DD, end of data collection
   design        text   "cluster" (weights = hh_target/achieved, ids = cluster)
                        or "simple" (self-weighted, ids = 1)
@@ -59,6 +65,8 @@ invalid param falls back to its default and the render carries on; the
                        to the interview date (sensitivity analysis)
   use_mid_interval_alt  true/false  also show the mid-interval rate (for
                        surveys without migration data)
+  group         text   name of a household-data column used to group results
+                       (e.g. admin area, team); empty = overall results only
 
 1. Work through the chunks in order. Run each chunk interactively before
    rendering.
@@ -105,15 +113,15 @@ p_load(here, magrittr, arsenal, gtsummary, rio, data.table, linelist, Hmisc,
 #| include: false
 
 ## give classic black/white axes for plots
-ggplot2::theme_set(theme_classic(base_size = 12))
+ggplot2::theme_set(ggplot2::theme_classic(base_size = 12))
 
 ## sets the theme in ggplot for epicurves
-epicurve_theme <- theme(
-  axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1),
-  legend.title = element_blank(),
+epicurve_theme <- ggplot2::theme(
+  axis.text.x = ggplot2::element_text(angle = 45, hjust = 1, vjust = 1),
+  legend.title = ggplot2::element_blank(),
   legend.position = "bottom",
-  panel.grid.major.x = element_line(color = "grey87", linetype = 3),
-  panel.grid.major.y = element_line(color = "grey87", linetype = 3))
+  panel.grid.major.x = ggplot2::element_line(color = "grey87", linetype = 3),
+  panel.grid.major.y = ggplot2::element_line(color = "grey87", linetype = 3))
 
 border_style = officer::fp_border(color = "black", width = 1)
 
@@ -139,9 +147,11 @@ options(tibble.print_max = 500)
 param_defaults <- list(
   location     = "[Location]",
   author       = "[Name]",
-  data_file    = "Survey_Data.xlsx",
-  clean_file   = "Clean_Data.RData",
-  recall_start = "2024-12-01",
+  rhs_household_data = "",
+  rhs_roster_data    = "",
+  rhs_births_data    = "",
+  rhs_deaths_data    = "",
+  rhs_migration_data = "",  recall_start = "2024-12-01",
   recall_end   = "2025-06-30",
   design       = "cluster",
   hh_target    = 10,
@@ -149,7 +159,8 @@ param_defaults <- list(
   rate_unit    = "per_10000_day",
   age_max      = 110,
   keep_missing_persons = FALSE,
-  use_mid_interval_alt = FALSE)
+  use_mid_interval_alt = FALSE,
+  group        = "")
 
 if (!exists("params", inherits = TRUE)) params <- list()   # interactive use
 
@@ -211,11 +222,20 @@ get_bool <- function(name) {
 report_location <- get_text("location")
 report_author   <- get_text("author")
 
-## Data file (place in the same folder as this .qmd)
-data_file <- get_text("data_file")
-
-## Clean data file, written at the end of preparation and read by the report
-clean_file <- get_text("clean_file")
+## Datasets are passed in by the app (data frames, or paths to .rds files).
+## Returns NULL when absent unless `required`, in which case the render stops.
+read_param_data <- function(name, required = TRUE) {
+  v <- tryCatch(params[[name]], error = function(e) NULL)
+  if (is.data.frame(v)) return(v)
+  if (is.character(v) && length(v) == 1 && nzchar(v) && file.exists(v)) {
+    return(readRDS(v))
+  }
+  if (required) {
+    stop("Dataset param '", name, "' was not supplied. Import it in the ",
+         "app before generating this report.", call. = FALSE)
+  }
+  NULL
+}
 
 ## Recall period. Person-time runs from recall_start to each household's
 ## interview date. recall_end is only used to check for events recorded
@@ -259,6 +279,10 @@ hh_size_max <- get_num("hh_size_max", min = 1)
 keep_missing_persons <- get_bool("keep_missing_persons")
 use_mid_interval_alt <- get_bool("use_mid_interval_alt")
 
+## Optional grouping column of the household data (replaces the former
+## context-specific `aire`). Column names are cleaned like the data itself.
+group_var <- get_text("group")
+group_var <- if (is_blank(group_var)) "" else janitor::make_clean_names(group_var)
 ```
 
 ```{r}
@@ -269,14 +293,13 @@ use_mid_interval_alt <- get_bool("use_mid_interval_alt")
 cat("Parameters in effect\n")
 cat("  location     :", report_location, "\n")
 cat("  author       :", report_author, "\n")
-cat("  data_file    :", data_file, "\n")
-cat("  clean_file   :", clean_file, "\n")
 cat("  recall period:", format(recall_start), "to", format(recall_end), "\n")
 cat("  design       :", design, " hh_target:", hh_target, "\n")
 cat("  rate_unit    :", rate_unit, "\n")
 cat("  age_max      :", age_max, " hh_size_max:", hh_size_max, "\n")
 cat("  keep_missing_persons:", keep_missing_persons,
     " use_mid_interval_alt:", use_mid_interval_alt, "\n")
+cat("  group        :", if (nzchar(group_var)) group_var else "(none)", "\n")
 if (length(param_notes)) {
   cat("Fell back to defaults:\n", paste0("  - ", param_notes, collapse = "\n"),
       "\n")
@@ -294,17 +317,31 @@ if (length(param_notes)) {
 
 ## FIX: the survey sheet is read once; df_all and df_hh both derive from it
 ## (v1.0 imported and cleaned the same sheet twice).
-df_raw <- import(data_file, which = "survey") %>%
-  clean_names() %>%
-  remove_empty() %>%
+df_raw <- read_param_data("rhs_household_data") %>%
+  janitor::clean_names() %>%
+  janitor::remove_empty() %>%
   ## households are visited individually so true duplicates are unlikely;
   ## distinct() protects against double manual entry
-  distinct()
+  dplyr::distinct()
+
+## Grouping variable: the household column chosen through the `group` param,
+## or a single "All" group when none is chosen / the column is not found.
+if (nzchar(group_var) && group_var %in% names(df_raw)) {
+  df_raw$group <- dplyr::coalesce(stringr::str_squish(as.character(df_raw[[group_var]])),
+                                  "Unknown")
+} else {
+  if (nzchar(group_var)) {
+    note_param(paste0("group column '", group_var,
+                      "' was not found in the household data; results are not grouped"))
+  }
+  df_raw$group <- "All"
+}
+has_group <- dplyr::n_distinct(df_raw$group) > 1
 
 ## All households, including absences and refusals -> non-response analysis
 df_all <- df_raw %>%
-  mutate(uid = paste0(cluster, "_", hh_nb),
-         hh_eligib = factor(case_when(hh_eligib == 1 ~ "Present",
+  dplyr::mutate(uid = paste0(cluster, "_", hh_nb),
+         hh_eligib = factor(dplyr::case_when(hh_eligib == 1 ~ "Present",
                                       hh_eligib == 2 ~ "Absent",
                                       hh_eligib == 3 ~ "Refused"),
                             levels = c("Present", "Absent", "Refused")))
@@ -312,38 +349,37 @@ df_all <- df_raw %>%
 ## Consenting households only -> denominator for all analyses
 df_hh <- df_raw %>%
   #select(-uuid, -submission_time, -version) %>%   # Kobo metadata if present
-  filter(hh_eligib == 1) %>%
-  rename(nb_ppl = ppl_nb,
+  dplyr::filter(hh_eligib == 1) %>%
+  dplyr::rename(nb_ppl = ppl_nb,
          nb_preg = preg_nb,
          nb_death = death_nb,
          nb_mig = mig_nb) %>%
   ## standardize every date column in one step; tolerates mixed formats
   ## FIX: v1.0 ended this call with a comma ("quiet = TRUE)))),"), which closed
   ## mutate() early and left the rest of the pipe unparseable; now piped on.
-  mutate(across(matches("date"), ~as.Date(parse_date_time(.x, 
+  dplyr::mutate(dplyr::across(tidyselect::matches("date"), ~as.Date(lubridate::parse_date_time(.x, 
           orders = c("dmy", "ymd", "mdy", "dmy HM", "ymd HM"), 
           quiet = TRUE)))) %>%
   ## Design weights, set by the `design` param:
   ##  cluster: design weight = planned/achieved households per cluster
   ##  simple:  simple/systematic/GIS design -> self-weighted (weight 1)
-  group_by(cluster) %>%
-  mutate(svyw_hh = if (design == "cluster") hh_target/n() else 1) %>%
-  ungroup() %>%
-  mutate(
+  dplyr::group_by(cluster) %>%
+  dplyr::mutate(svyw_hh = if (design == "cluster") hh_target/dplyr::n() else 1) %>%
+  dplyr::ungroup() %>%
+  dplyr::mutate(
     uid = paste0(cluster, "_", hh_nb),
     ## standardize text: trim spaces, consistent case
-    across(where(is.character), str_squish),
-    aire = str_to_title(aire),
-    hh_eligib = factor(case_when(hh_eligib == 1 ~ "Present",
+    dplyr::across(tidyselect::where(is.character), stringr::str_squish),
+    hh_eligib = factor(dplyr::case_when(hh_eligib == 1 ~ "Present",
                                  hh_eligib == 2 ~ "Absent",
                                  hh_eligib == 3 ~ "Refused"),
                        levels = c("Present", "Absent", "Refused")),
     ## displacement flags from the household-move questions
-    displaced_hh = case_when(hh_move == 1 &
+    displaced_hh = dplyr::case_when(hh_move == 1 &
                              hh_move_reas == "Displaced" ~ 1, TRUE ~ 0))
 
 # names(df_hh)
-# tabyl(df_hh$aire)
+# tabyl(df_hh$group)
 
 ```
 
@@ -352,23 +388,23 @@ df_hh <- df_raw %>%
 #| include: false
 
 ## Household composition roster (people present at interview)
-df_dem <- import(data_file, which = "ppl_rpt") %>%
-  clean_names() %>%
-  remove_empty() %>%
-  distinct() %>%
+df_dem <- read_param_data("rhs_roster_data") %>%
+  janitor::clean_names() %>%
+  janitor::remove_empty() %>%
+  dplyr::distinct() %>%
   #select(-parent_table_name, -submission_uuid, -submission_submission_time,
   #   -submission_status, -submission_submitted_by, -submission_version) %>%
-  rename(id = submission_id) %>%   # [EDIT] linking column in paper-entry data
-  mutate(present = 1,
+  dplyr::rename(id = submission_id) %>%   # [EDIT] linking column in paper-entry data
+  dplyr::mutate(present = 1,
          died = 0,
          ## 999 = don't know -> NA
-         age_y = na_if(age_y, 999),
-         age_m = na_if(age_m, 999),
-         sex = factor(na_if(sex, "ND"), levels = c("Male", "Female")),
+         age_y = dplyr::na_if(age_y, 999),
+         age_m = dplyr::na_if(age_m, 999),
+         sex = factor(dplyr::na_if(sex, "ND"), levels = c("Male", "Female")),
          ## age in years as decimal; <5s recorded in months
-         age = round(case_when(age_y == 0 ~ age_m/12,
+         age = round(dplyr::case_when(age_y == 0 ~ age_m/12,
                                TRUE ~ age_y), digits = 2),
-         age_u5 = factor(case_when(age < 5 ~ "<5 years",
+         age_u5 = factor(dplyr::case_when(age < 5 ~ "<5 years",
                                    TRUE ~ ">=5 years")),
          age_group = cut(age,
                     breaks = c(-1, 4.99, 9, 14.99, 19, 24, 29, 34, 39, 44,
@@ -381,7 +417,7 @@ df_dem <- import(data_file, which = "ppl_rpt") %>%
                     labels = c("0-4","5-9","10-14","15-49","50-64","65+")),
          ## household-level variables carried onto each person
          date = df_hh$date[match(id, df_hh$id)],
-         aire = df_hh$aire[match(id, df_hh$id)],
+         group = df_hh$group[match(id, df_hh$id)],
          cluster = df_hh$cluster[match(id, df_hh$id)],
          hh_nb = df_hh$hh_nb[match(id, df_hh$id)],
          uid = df_hh$uid[match(id, df_hh$id)],
@@ -398,34 +434,34 @@ df_dem <- import(data_file, which = "ppl_rpt") %>%
 
 ## FIX: made consistent with the death and migration chunks. v1.0 did not
 ## rename the linking id, referred to a `zone` column the household data does
-## not have (this template uses `aire`), and carried no household variables.
-df_preg <- import(data_file, which = "preg_rpt") %>%
-  clean_names() %>%
-  remove_empty() %>%
-  distinct() %>%
-  rename(id = submission_id,
+## not have, and carried no household variables.
+df_preg <- read_param_data("rhs_births_data") %>%
+  janitor::clean_names() %>%
+  janitor::remove_empty() %>%
+  dplyr::distinct() %>%
+  dplyr::rename(id = submission_id,
          sex = birth_sex) %>%
   ## keep completed live births only
-  mutate(across(matches("date"), ~as.Date(parse_date_time(.x, 
+  dplyr::mutate(dplyr::across(tidyselect::matches("date"), ~as.Date(lubridate::parse_date_time(.x, 
          orders = c("dmy", "ymd", "mdy", "dmy HM", "ymd HM"), 
          quiet = TRUE))),
-    across(where(is.character), str_squish),
-    sex = factor(na_if(sex, "ND"), levels = c("Male", "Female")),
+    dplyr::across(tidyselect::where(is.character), stringr::str_squish),
+    sex = factor(dplyr::na_if(sex, "ND"), levels = c("Male", "Female")),
     ## [EDIT] delete if place of birth was not collected
     birth_place = factor(birth_place),
-    month = floor_date(birth_date, "month"),
-    epi_wk = date2week(birth_date, floor_day = TRUE, factor = TRUE),
-    epi_date = week2date(epi_wk, floor_day = TRUE),
+    month = lubridate::floor_date(preg_date, "month"),
+    epi_wk = aweek::date2week(preg_date, floor_day = TRUE, factor = TRUE),
+    epi_date = aweek::week2date(epi_wk, floor_day = TRUE),
     ## household-level variables carried onto each birth record
     date = df_hh$date[match(id, df_hh$id)],
-    aire = df_hh$aire[match(id, df_hh$id)],
+    group = df_hh$group[match(id, df_hh$id)],
     cluster = df_hh$cluster[match(id, df_hh$id)],
     hh_nb = df_hh$hh_nb[match(id, df_hh$id)],
     uid = df_hh$uid[match(id, df_hh$id)],
     svyw_hh = df_hh$svyw_hh[match(id, df_hh$id)])
 
 ## FIX: filter() had no data argument
-df_birth <- df_preg %>% filter(preg_stat == "Birth")
+df_birth <- df_preg %>% dplyr::filter(preg_stat == "Birth")
 
 ## The population-dataframe chunk selects a `birth` column from df_birth; add
 ## it if the form export does not already have one.
@@ -438,21 +474,21 @@ if (!"birth" %in% names(df_birth)) df_birth$birth <- 1
 #| label: import-death
 #| include: false
 
-df_death <- import(data_file, which = "death_rpt") %>%
-  clean_names() %>%
-  remove_empty() %>%
-  distinct() %>%
-  rename(id = submission_id,
+df_death <- read_param_data("rhs_deaths_data") %>%
+  janitor::clean_names() %>%
+  janitor::remove_empty() %>%
+  dplyr::distinct() %>%
+  dplyr::rename(id = submission_id,
          sex = death_sex) %>%
-  mutate(across(matches("date"), ~as.Date(parse_date_time(.x, 
+  dplyr::mutate(dplyr::across(tidyselect::matches("date"), ~as.Date(lubridate::parse_date_time(.x, 
          orders = c("dmy", "ymd", "mdy", "dmy HM", "ymd HM"), 
          quiet = TRUE))),
          died = 1,
          present = 0,
-         death_age_y = na_if(death_age_y, 999),
-         death_age_m = na_if(death_age_m, 999),
-         sex = factor(na_if(sex, "ND"), levels = c("Male", "Female")),
-         death_age = round(case_when(death_age_y == 0 ~ death_age_m/12,
+         death_age_y = dplyr::na_if(death_age_y, 999),
+         death_age_m = dplyr::na_if(death_age_m, 999),
+         sex = factor(dplyr::na_if(sex, "ND"), levels = c("Male", "Female")),
+         death_age = round(dplyr::case_when(death_age_y == 0 ~ death_age_m/12,
                                      TRUE ~ death_age_y), digits = 2),
          death_age_grp = cut(death_age,
                     breaks = c(-1, 4.99, 9, 14.99, 49, 64, 117),
@@ -464,7 +500,7 @@ df_death <- import(data_file, which = "death_rpt") %>%
          death_place = factor(death_place),
          death_care = factor(death_care, levels = c("Yes", "No")),
          date = df_hh$date[match(id, df_hh$id)],
-         aire = df_hh$aire[match(id, df_hh$id)],
+         group = df_hh$group[match(id, df_hh$id)],
          cluster = df_hh$cluster[match(id, df_hh$id)],
          hh_nb = df_hh$hh_nb[match(id, df_hh$id)],
          uid = df_hh$uid[match(id, df_hh$id)],
@@ -479,35 +515,35 @@ df_death <- import(data_file, which = "death_rpt") %>%
 #| include: false
 
 ## One migration sheet with mig_type = Arrival / Departure / Both
-df_mig <- import(data_file, which = "mig_rpt") %>%
-  clean_names() %>%
-  remove_empty() %>%
-  distinct() %>%
-  rename(id = submission_id,
+df_mig <- read_param_data("rhs_migration_data") %>%
+  janitor::clean_names() %>%
+  janitor::remove_empty() %>%
+  dplyr::distinct() %>%
+  dplyr::rename(id = submission_id,
          sex = mig_sex,
          age_y = mig_age_y,
          age_m = mig_age_m) %>%
-  mutate(across(matches("date"), ~as.Date(parse_date_time(.x, 
+  dplyr::mutate(dplyr::across(tidyselect::matches("date"), ~as.Date(lubridate::parse_date_time(.x, 
           orders = c("dmy", "ymd", "mdy", "dmy HM", "ymd HM"), 
           quiet = TRUE))),
-         age_y = na_if(age_y, 999),
-         age_m = na_if(age_m, 999),
-         sex = factor(na_if(sex, "ND"), levels = c("Male", "Female")),
-         age = round(case_when(age_y == 0 ~ age_m/12,
+         age_y = dplyr::na_if(age_y, 999),
+         age_m = dplyr::na_if(age_m, 999),
+         sex = factor(dplyr::na_if(sex, "ND"), levels = c("Male", "Female")),
+         age = round(dplyr::case_when(age_y == 0 ~ age_m/12,
                                TRUE ~ age_y), digits = 2),
          age_group2 = cut(age,
                     breaks = c(-1, 4.99, 9, 14.99, 49, 64, 117),
                     labels = c("0-4","5-9","10-14","15-49","50-64","65+")),
-         arrive = case_when(mig_type %in% c("Arrival", "Both") ~ 1,
+         arrive = dplyr::case_when(mig_type %in% c("Arrival", "Both") ~ 1,
                             TRUE ~ 0),
-         depart = case_when(mig_type %in% c("Departure", "Both") ~ 1,
+         depart = dplyr::case_when(mig_type %in% c("Departure", "Both") ~ 1,
                             TRUE ~ 0),
          ## persons missing/unaccounted for: vital status unknown
          ## (kidnapping, disappearance, detention, arrest)
-         missing_pp = case_when(
+         missing_pp = dplyr::case_when(
            depart_reas %in% c("Kidnapping/Disappearance") ~ 1, TRUE ~ 0),
          date = df_hh$date[match(id, df_hh$id)],
-         aire = df_hh$aire[match(id, df_hh$id)],
+         group = df_hh$group[match(id, df_hh$id)],
          cluster = df_hh$cluster[match(id, df_hh$id)],
          hh_nb = df_hh$hh_nb[match(id, df_hh$id)],
          uid = df_hh$uid[match(id, df_hh$id)],
@@ -516,15 +552,15 @@ df_mig <- import(data_file, which = "mig_rpt") %>%
 ## Split for the population data frame:
 ## Arrivals still present -> already in the HH roster; join arrival date on
 df_arrive <- df_mig %>%
-  filter((arrive == 1 & depart == 0) |
+  dplyr::filter((arrive == 1 & depart == 0) |
          (arrive == 1 & depart == 1 & arrive_date > depart_date)) %>%
-  mutate(present = 1)
+  dplyr::mutate(present = 1)
 
 ## Departures not present -> add as rows to the population data frame
 df_depart <- df_mig %>%
-  filter((depart == 1 & arrive == 0) |
+  dplyr::filter((depart == 1 & arrive == 0) |
          (arrive == 1 & depart == 1 & depart_date > arrive_date)) %>%
-  mutate(present = 0,
+  dplyr::mutate(present = 0,
          died = 0)
 
 # tabyl(df_mig$mig_type)
@@ -549,30 +585,30 @@ df_depart <- df_mig %>%
 ## Structural checks: sheet linkage, duplicates, roster counts
 
 ## Every repeat record should link to a consenting household
-df_dem %>% filter(id %!in% df_hh$id) %>% select(id)
-df_death %>% filter(id %!in% df_hh$id) %>% select(id)
-df_birth %>% filter(id %!in% df_hh$id) %>% select(id)
-df_mig %>% filter(id %!in% df_hh$id) %>% select(id)
+df_dem %>% dplyr::filter(id %!in% df_hh$id) %>% dplyr::select(id)
+df_death %>% dplyr::filter(id %!in% df_hh$id) %>% dplyr::select(id)
+df_birth %>% dplyr::filter(id %!in% df_hh$id) %>% dplyr::select(id)
+df_mig %>% dplyr::filter(id %!in% df_hh$id) %>% dplyr::select(id)
 
 ## Duplicate households (same cluster + hh number entered twice) -
 ## a real risk only with manual data entry
-get_dupes(df_all, uid)
+janitor::get_dupes(df_all, uid)
 
 ## Reported household size vs roster count
 df_dem %>%
-  group_by(id) %>%
-  summarise(nb_count = n()) %>%
-  right_join(df_hh, by = "id") %>%
-  filter(nb_ppl != nb_count | is.na(nb_count)) %>%
-  select(id, uid, nb_ppl, nb_count)
+  dplyr::group_by(id) %>%
+  dplyr::summarise(nb_count = dplyr::n()) %>%
+  dplyr::right_join(df_hh, by = "id") %>%
+  dplyr::filter(nb_ppl != nb_count | is.na(nb_count)) %>%
+  dplyr::select(id, uid, nb_ppl, nb_count)
 
 ## Reported event counts vs repeat rows
 df_death %>%
-  group_by(id) %>%
-  summarise(nb_count = n()) %>%
-  right_join(df_hh, by = "id") %>%
-  filter(nb_death != nb_count & !(nb_death == 0 & is.na(nb_count))) %>%
-  select(id, uid, nb_death, nb_count)
+  dplyr::group_by(id) %>%
+  dplyr::summarise(nb_count = dplyr::n()) %>%
+  dplyr::right_join(df_hh, by = "id") %>%
+  dplyr::filter(nb_death != nb_count & !(nb_death == 0 & is.na(nb_count))) %>%
+  dplyr::select(id, uid, nb_death, nb_count)
 
 ```
 
@@ -584,24 +620,24 @@ df_death %>%
 ## Before recall_start -> telescoping; after interview date -> entry error.
 
 df_death %>%
-  filter(death_date < recall_start | death_date > date |
+  dplyr::filter(death_date < recall_start | death_date > date |
          death_date > recall_end) %>%
-  select(id, uid, death_date, date)
+  dplyr::select(id, uid, death_date, date)
 
 df_birth %>%
-  filter(birth_date < recall_start | birth_date > date |
-         birth_date > recall_end) %>%
-  select(id, uid, birth_date, date)
+  dplyr::filter(preg_date < recall_start | preg_date > date |
+         preg_date > recall_end) %>%
+  dplyr::select(id, uid, preg_date, date)
 
 df_mig %>%
-  filter(arrive_date < recall_start | arrive_date > date |
+  dplyr::filter(arrive_date < recall_start | arrive_date > date |
          depart_date < recall_start | depart_date > date) %>%
-  select(id, uid, arrive_date, depart_date, date)
+  dplyr::select(id, uid, arrive_date, depart_date, date)
 
 ## Interview dates outside the data collection window
 df_hh %>%
-  filter(date < recall_start | date > recall_end) %>%
-  select(id, uid, date)
+  dplyr::filter(date < recall_start | date > recall_end) %>%
+  dplyr::select(id, uid, date)
 
 ```
 
@@ -610,19 +646,19 @@ df_hh %>%
 #| include: false
 
 ## Implausible ranges
-df_dem %>% filter(age > age_max | age < 0) %>% select(id, uid, age)
-df_death %>% filter(death_age > age_max) %>% select(id, uid, death_age)
-df_hh %>% filter(nb_ppl > hh_size_max | nb_ppl < 1) %>%
-  select(id, uid, nb_ppl)
+df_dem %>% dplyr::filter(age > age_max | age < 0) %>% dplyr::select(id, uid, age)
+df_death %>% dplyr::filter(death_age > age_max) %>% dplyr::select(id, uid, death_age)
+df_hh %>% dplyr::filter(nb_ppl > hh_size_max | nb_ppl < 1) %>%
+  dplyr::select(id, uid, nb_ppl)
 
 ## Distribution checks: age heaping, digit preference, extreme values
 hist(df_dem$age, breaks = 50, main = "Age Distribution", xlab = "Years")
 summary(df_dem$age)
-skewness(df_dem$age, na.rm = TRUE)
+moments::skewness(df_dem$age, na.rm = TRUE)
 
 ## Households contributing an unusual number of events
-df_hh %>% filter(nb_death > 3 | nb_preg > 3 | nb_mig > 5) %>%
-  select(id, uid, nb_death, nb_preg, nb_mig)
+df_hh %>% dplyr::filter(nb_death > 3 | nb_preg > 3 | nb_mig > 5) %>%
+  dplyr::select(id, uid, nb_death, nb_preg, nb_mig)
 
 ```
 
@@ -632,21 +668,21 @@ df_hh %>% filter(nb_death > 3 | nb_preg > 3 | nb_mig > 5) %>%
 
 ## Missingness by variable, per data frame
 df_dem %>%
-  summarise(across(c(age, sex), ~sum(is.na(.)))) %>%
-  pivot_longer(everything(), names_to = "variable", values_to = "n_missing")
+  dplyr::summarise(dplyr::across(c(age, sex), ~sum(is.na(.)))) %>%
+  tidyr::pivot_longer(tidyselect::everything(), names_to = "variable", values_to = "n_missing")
 
 df_death %>%
-  summarise(across(c(death_age, sex, death_date, death_cause),
+  dplyr::summarise(dplyr::across(c(death_age, sex, death_date, death_cause),
                    ~sum(is.na(.)))) %>%
-  pivot_longer(everything(), names_to = "variable", values_to = "n_missing")
+  tidyr::pivot_longer(tidyselect::everything(), names_to = "variable", values_to = "n_missing")
 
 df_mig %>%
-  summarise(across(c(age, sex, arrive_date, depart_date),
+  dplyr::summarise(dplyr::across(c(age, sex, arrive_date, depart_date),
                    ~sum(is.na(.)))) %>%
-  pivot_longer(everything(), names_to = "variable", values_to = "n_missing")
+  tidyr::pivot_longer(tidyselect::everything(), names_to = "variable", values_to = "n_missing")
 
 ## If missingness is >5% for age, sex, or event dates, assess whether it
-## clusters by team, cluster, or aire before deciding how to handle it
+## clusters by team, cluster, or group before deciding how to handle it
 # df_dem %>% group_by(cluster) %>% summarise(p_miss = mean(is.na(age)))
 
 ```
@@ -696,45 +732,45 @@ df_mig %>%
 ## Person-time (obstime, days) is calculated individually.
 
 ## Attach birth dates to infants in the roster
-df_pop_u1 <- df_dem %>% filter(age <= 1) %>%
-  left_join(df_birth %>% select(id, sex, birth_date, birth),
+df_pop_u1 <- df_dem %>% dplyr::filter(age <= 1) %>%
+  dplyr::left_join(df_birth %>% dplyr::select(id, sex, birth_date, birth),
             by = c("id", "sex"),
             multiple = "first", keep = FALSE)
 
-df_pop <- df_dem %>% filter(age > 1 | is.na(age)) %>%
-  bind_rows(df_pop_u1)
+df_pop <- df_dem %>% dplyr::filter(age > 1 | is.na(age)) %>%
+  dplyr::bind_rows(df_pop_u1)
 
 ## Attach arrival dates to roster members who arrived during recall
 df_pop <- df_pop %>%
-  left_join(df_arrive %>%
-              select(id, sex, age, arrive_date, arrive_reas, missing_pp),
+  dplyr::left_join(df_arrive %>%
+              dplyr::select(id, sex, age, arrive_date, arrive_reas, missing_pp),
             by = c("id", "sex", "age"),
             multiple = "first", keep = FALSE)
 
 ## Add deaths and departures as their own rows
-df_pop <- bind_rows(
+df_pop <- dplyr::bind_rows(
   df_pop,
   df_death %>%
-    select(id, uid, date, aire, cluster, hh_nb, svyw_hh, sex, died, present,
+    dplyr::select(id, uid, date, group, cluster, hh_nb, svyw_hh, sex, died, present,
            death_age, death_age_grp, death_date, death_cause) %>%
-    mutate(age = death_age),
+    dplyr::mutate(age = death_age),
   df_depart %>%
-    select(id, uid, date, aire, cluster, hh_nb, svyw_hh, sex, age, age_group2,
+    dplyr::select(id, uid, date, group, cluster, hh_nb, svyw_hh, sex, age, age_group2,
            died, present, arrive_date, depart_date, depart_reas, missing_pp))
 
 df_pop %<>%
-  mutate(
-    row = row_number(),
-    birth = case_when(!is.na(birth_date) ~ 1, TRUE ~ 0),
-    died = case_when(died == 1 ~ 1, TRUE ~ 0),
-    arrive = case_when(!is.na(arrive_date) ~ 1, TRUE ~ 0),
-    depart = case_when(!is.na(depart_date) ~ 1, TRUE ~ 0),
-    missing_pp = case_when(missing_pp == 1 ~ 1, TRUE ~ 0),
-    u5 = case_when(age < 5 | death_age < 5 ~ 1, TRUE ~ 0),
-    u5_died = case_when(death_age < 5 ~ 1, TRUE ~ 0),
+  dplyr::mutate(
+    row = dplyr::row_number(),
+    birth = dplyr::case_when(!is.na(birth_date) ~ 1, TRUE ~ 0),
+    died = dplyr::case_when(died == 1 ~ 1, TRUE ~ 0),
+    arrive = dplyr::case_when(!is.na(arrive_date) ~ 1, TRUE ~ 0),
+    depart = dplyr::case_when(!is.na(depart_date) ~ 1, TRUE ~ 0),
+    missing_pp = dplyr::case_when(missing_pp == 1 ~ 1, TRUE ~ 0),
+    u5 = dplyr::case_when(age < 5 | death_age < 5 ~ 1, TRUE ~ 0),
+    u5_died = dplyr::case_when(death_age < 5 ~ 1, TRUE ~ 0),
 
     ## person-time start: recall start, or birth/arrival if later
-    date_start = case_when(
+    date_start = dplyr::case_when(
       !is.na(arrive_date) & arrive_date > recall_start ~ arrive_date,
       !is.na(birth_date) & birth_date > recall_start ~ birth_date,
       TRUE ~ recall_start),
@@ -742,24 +778,24 @@ df_pop %<>%
     ## person-time end: death or departure date, else interview date.
     ## Missing/unaccounted persons are truncated at departure by default
     ## (treated as out-migration since vital status is unknown).
-    date_end = case_when(
+    date_end = dplyr::case_when(
       died == 1 ~ death_date,
       depart == 1 & (is.na(arrive_date) | depart_date > arrive_date)
         ~ depart_date,
       TRUE ~ date),
     ## Param keep_missing_persons = true: retain missing persons to the
     ## interview date instead (increases denominator; sensitivity analysis)
-    date_end = case_when(keep_missing_persons & missing_pp == 1 ~ date,
+    date_end = dplyr::case_when(keep_missing_persons & missing_pp == 1 ~ date,
                          TRUE ~ date_end),
 
     obstime = as.numeric(date_end - date_start + 1),
-    obstime = case_when(obstime > recall_days ~ recall_days,
+    obstime = dplyr::case_when(obstime > recall_days ~ recall_days,
                         obstime < 1 ~ NA_real_,   # date errors -> investigate
                         TRUE ~ obstime))
 
 ## Any negative/missing obstime indicates uncorrected date errors
-df_pop %>% filter(is.na(obstime)) %>%
-  select(id, uid, date_start, date_end, died, depart)
+df_pop %>% dplyr::filter(is.na(obstime)) %>%
+  dplyr::select(id, uid, date_start, date_end, died, depart)
 
 ```
 
@@ -769,15 +805,15 @@ df_pop %>% filter(is.na(obstime)) %>%
 
 ## Rebuild household-level vital event counts from the cleaned person data
 df_hh2 <- df_pop %>%
-  group_by(id, uid, aire, cluster, hh_nb, date, svyw_hh) %>%
-  summarise(
+  dplyr::group_by(id, uid, group, cluster, hh_nb, date, svyw_hh) %>%
+  dplyr::summarise(
     nb_birth = sum(birth),
     nb_arrive = sum(arrive),
     nb_depart = sum(depart),
     nb_died = sum(died),
     nb_missing = sum(missing_pp),
     nb_present = sum(present),
-    nb_pop = n(), .groups = "drop")
+    nb_pop = dplyr::n(), .groups = "drop")
 
 ```
 
@@ -790,22 +826,22 @@ df_hh2 <- df_pop %>%
 
 if (design == "cluster") {
   svy_hh <- df_hh2 %>%
-    as_survey_design(
+    srvyr::as_survey_design(
       ids = cluster,
       weights = svyw_hh)
 
   svy_pop <- df_pop %>%
-    as_survey_design(
+    srvyr::as_survey_design(
       ids = cluster,
       weights = svyw_hh)
 } else {
   svy_hh <- df_hh2 %>%
-    as_survey_design(
+    srvyr::as_survey_design(
       ids = 1,
       weights = svyw_hh)
 
   svy_pop <- df_pop %>%
-    as_survey_design(
+    srvyr::as_survey_design(
       ids = 1,
       weights = svyw_hh)
 }
@@ -829,20 +865,6 @@ summary(w)
 ```
 
 ```{r}
-#| label: save-clean
-#| include: false
-
-## End of data preparation. Save the cleaned objects so the report can be
-## re-run without repeating the cleaning.
-save(df_all, df_hh, df_hh2, df_pop, df_death, df_birth, df_mig,
-     recall_start, recall_end, recall_days, rate_mult, rate_lab,
-     cbr_mult, svy_hh, svy_pop, design, report_location, report_author,
-     keep_missing_persons, use_mid_interval_alt,
-     file = clean_file)
-
-```
-
-```{r}
 #| label: export-clean
 #| include: false
 #| eval: false
@@ -854,7 +876,7 @@ data <- list("Population" = df_pop,
              "Births" = df_birth,
              "Deaths" = df_death,
              "Migration" = df_mig)
-export(data, paste0("Clean_Data_", Sys.Date(), ".xlsx"))
+rio::export(data, paste0("Clean_Data_", Sys.Date(), ".xlsx"))
 
 ```
 
@@ -868,18 +890,6 @@ export(data, paste0("Clean_Data_", Sys.Date(), ".xlsx"))
 
 Recall period `r format(recall_start, "%d %b %Y")` to `r format(recall_end, "%d %b %Y")` (`r recall_days` days). All proportions and rates below account for the survey design and weights.
 
-
-```{r}
-#| label: load-clean
-#| include: false
-
-## Load the cleaned data prepared above. On a full render this simply reloads
-## what is already in memory; when working interactively, run this to populate
-## the session before running the report chunks.
-load(clean_file)
-
-```
-
 ## Response and population
 
 ### Household response and size
@@ -889,26 +899,26 @@ load(clean_file)
 #| tbl-cap: Household Response
 
 t0_hh <- df_all %>%
-  select(hh_eligib) %>%
-  tbl_summary(
-    statistic = list(all_categorical() ~ "{n} ({p}%)"),
-    digits = list(all_categorical() ~ c(0, 1)),
-    type = all_categorical() ~ "categorical",
+  dplyr::select(hh_eligib) %>%
+  gtsummary::tbl_summary(
+    statistic = list(gtsummary::all_categorical() ~ "{n} ({p}%)"),
+    digits = list(gtsummary::all_categorical() ~ c(0, 1)),
+    type = gtsummary::all_categorical() ~ "categorical",
     missing = "no",
     label = list(hh_eligib ~ "Household Consent")) %>%
-  bold_labels()
+  gtsummary::bold_labels()
 t0_hh
 
 ## Household size and composition (unweighted)
 t1_hh <- df_hh %>%
-  select(nb_ppl) %>%
-  tbl_summary(
-    statistic = list(all_continuous() ~ "{mean} ({sd})"),
-    digits = list(all_continuous() ~ c(1, 1)),
+  dplyr::select(nb_ppl) %>%
+  gtsummary::tbl_summary(
+    statistic = list(gtsummary::all_continuous() ~ "{mean} ({sd})"),
+    digits = list(gtsummary::all_continuous() ~ c(1, 1)),
     type = list(nb_ppl ~ "continuous"),
     missing = "no",
     label = list(nb_ppl ~ "Mean Household Size")) %>%
-  bold_labels()
+  gtsummary::bold_labels()
 t1_hh
 
 ```
@@ -920,18 +930,18 @@ t1_hh
 #| tbl-cap: Population and Vital Events Over the Recall Period
 
 t1_pop <- df_hh2 %>%
-  select(nb_birth, nb_died, nb_arrive, nb_depart, nb_missing, nb_present) %>%
-  mutate(start_ppl = nb_present - (nb_birth + nb_arrive) +
+  dplyr::select(nb_birth, nb_died, nb_arrive, nb_depart, nb_missing, nb_present) %>%
+  dplyr::mutate(start_ppl = nb_present - (nb_birth + nb_arrive) +
                      (nb_depart + nb_died),
          mid_ppl = nb_present - (0.5*nb_birth) - (0.5*nb_arrive) +
                    (0.5*nb_died) + (0.5*nb_depart),
          total_ppl = nb_present + nb_died + nb_depart) %>%
-  select(nb_birth, nb_died, nb_arrive, nb_depart, nb_missing,
+  dplyr::select(nb_birth, nb_died, nb_arrive, nb_depart, nb_missing,
          start_ppl, mid_ppl, nb_present, total_ppl) %>%
-  tbl_summary(
-    type = list(where(is.numeric) ~ "continuous"),
-    statistic = list(all_continuous() ~ "{sum}"),
-    digits = list(where(is.numeric) ~ 0),
+  gtsummary::tbl_summary(
+    type = list(tidyselect::where(is.numeric) ~ "continuous"),
+    statistic = list(gtsummary::all_continuous() ~ "{sum}"),
+    digits = list(tidyselect::where(is.numeric) ~ 0),
     missing = "no",
     label = list(
       nb_birth ~ "Births",
@@ -943,14 +953,14 @@ t1_pop <- df_hh2 %>%
       mid_ppl ~ "Total People at Midpoint",
       nb_present ~ "Total People at End",
       total_ppl ~ "Total People Over Recall")) %>%
-  bold_labels()
+  gtsummary::bold_labels()
 t1_pop
 
 ## Total person-time observed (denominator for the mortality rates)
-tibble(`Person-Days Observed` = sum(df_pop$obstime, na.rm = TRUE)) %>%
-  gt() %>%
-  tab_header(title = "Person-Time") %>%
-  fmt_number(decimals = 0)
+tibble::tibble(`Person-Days Observed` = sum(df_pop$obstime, na.rm = TRUE)) %>%
+  gt::gt() %>%
+  gt::tab_header(title = "Person-Time") %>%
+  gt::fmt_number(decimals = 0)
 
 
 ```
@@ -965,39 +975,39 @@ tibble(`Person-Days Observed` = sum(df_pop$obstime, na.rm = TRUE)) %>%
 
 ## Weighted demographics of the population present at interview
 t2_pop <- svy_pop %>%
-  filter(present == 1) %>%
-  tbl_svysummary(
+  dplyr::filter(present == 1) %>%
+  gtsummary::tbl_svysummary(
     include = c(sex, age, age_group2, u5),
     statistic = list(age ~ "{median} ({p25}, {p75})",
-                     all_categorical() ~ "{n} ({p}%)"),
-    digits = list(all_categorical() ~ c(0, 1)),
+                     gtsummary::all_categorical() ~ "{n} ({p}%)"),
+    digits = list(gtsummary::all_categorical() ~ c(0, 1)),
     label = list(sex ~ "Sex",
                  age ~ "Median Age (IQR)",
                  age_group2 ~ "Age Group",
                  u5 ~ "Children <5 Years"),
     missing_text = "Missing") %>%
-  bold_labels()
+  gtsummary::bold_labels()
 t2_pop
 
 ## Key proportions with design-based 95% CIs
 kp <- svy_pop %>%
-  filter(present == 1) %>%
-  summarise(
-    p_female = survey_mean(sex == "Female", na.rm = TRUE, vartype = "ci"),
-    p_u5     = survey_mean(u5,              na.rm = TRUE, vartype = "ci"),
-    med_age  = survey_median(age,           na.rm = TRUE, vartype = "ci"))
+  dplyr::filter(present == 1) %>%
+  dplyr::summarise(
+    p_female = srvyr::survey_mean(sex == "Female", na.rm = TRUE, vartype = "ci"),
+    p_u5     = srvyr::survey_mean(u5,              na.rm = TRUE, vartype = "ci"),
+    med_age  = srvyr::survey_median(age,           na.rm = TRUE, vartype = "ci"))
 
-tibble(
+tibble::tibble(
   Measure = c("Proportion female (%)", "Proportion under 5 years (%)",
               "Median age (years)"),
   Est = c(kp$p_female * 100,     kp$p_u5 * 100,     kp$med_age),
   Low = c(kp$p_female_low * 100, kp$p_u5_low * 100, kp$med_age_low),
   Upp = c(kp$p_female_upp * 100, kp$p_u5_upp * 100, kp$med_age_upp)) %>%
-  gt() %>%
-  tab_header(title = "Key Population Measures (Weighted)") %>%
-  fmt_number(columns = c(Est, Low, Upp), decimals = 1) %>%
-  cols_merge(columns = c(Est, Low, Upp), pattern = "{1} ({2}, {3})") %>%
-  cols_label(Est = "Estimate (95% CI)")
+  gt::gt() %>%
+  gt::tab_header(title = "Key Population Measures (Weighted)") %>%
+  gt::fmt_number(columns = c(Est, Low, Upp), decimals = 1) %>%
+  gt::cols_merge(columns = c(Est, Low, Upp), pattern = "{1} ({2}, {3})") %>%
+  gt::cols_label(Est = "Estimate (95% CI)")
 
 ```
 
@@ -1008,15 +1018,15 @@ tibble(
 #| fig-cap: Age and Sex Structure of the Survey Population
 
 pyr_pop <- df_pop %>%
-  filter(present == 1, !is.na(age_group), !is.na(sex)) %>%
-  plot_age_pyramid(
+  dplyr::filter(present == 1, !is.na(age_group), !is.na(sex)) %>%
+  apyramid::age_pyramid(
     age_group = age_group,
     split_by = sex,
     proportional = TRUE,
     na.rm = TRUE) +
-  scale_fill_manual(values = c("#66C2A5", "#7570B3")) + # Color blind palette
-  labs(y = "Percent of Total", x = "Age Group") +
-  scale_y_continuous(labels = function(x) scales::percent_format()(abs(x))) +
+  ggplot2::scale_fill_manual(values = c("#66C2A5", "#7570B3")) + # Color blind palette
+  ggplot2::labs(y = "Percent of Total", x = "Age Group") +
+  ggplot2::scale_y_continuous(labels = function(x) scales::percent_format()(abs(x))) +
   epicurve_theme
 pyr_pop
 
@@ -1039,79 +1049,79 @@ pyr_pop
 
 ## CMR
 cmr <- svy_pop %>%
-  summarise(
+  dplyr::summarise(
     n_died = sum(died),
-    cmr = survey_ratio(
+    cmr = srvyr::survey_ratio(
       as.numeric(died) * rate_mult,
       obstime,
       vartype = "ci"))
 
 ## U5MR
 u5mr <- svy_pop %>%
-  filter(u5 == 1) %>%
-  summarise(
+  dplyr::filter(u5 == 1) %>%
+  dplyr::summarise(
     n_died = sum(died),
-    u5mr = survey_ratio(
+    u5mr = srvyr::survey_ratio(
       as.numeric(died) * rate_mult,
       obstime,
       vartype = "ci"))
 
 ## Male
 m_mr <- svy_pop %>%
-  filter(sex == "Male") %>%
-  summarise(
+  dplyr::filter(sex == "Male") %>%
+  dplyr::summarise(
     n_died = sum(died),
-    male_mr = survey_ratio(
+    male_mr = srvyr::survey_ratio(
       as.numeric(died) * rate_mult,
       obstime,
       vartype = "ci"))
 
 ## Female
 f_mr <- svy_pop %>%
-  filter(sex == "Female") %>%
-  summarise(
+  dplyr::filter(sex == "Female") %>%
+  dplyr::summarise(
     n_died = sum(died),
-    female_mr = survey_ratio(
+    female_mr = srvyr::survey_ratio(
       as.numeric(died) * rate_mult,
       obstime,
       vartype = "ci"))
 
 ## Summary table
-mr_tab <- bind_rows(
-  cmr %>% rename(rate = cmr, rate_low = cmr_low, rate_upp = cmr_upp) %>%
-    mutate(Rate = "Crude"),
-  u5mr %>% rename(rate = u5mr, rate_low = u5mr_low, rate_upp = u5mr_upp) %>%
-    mutate(Rate = "Under-5"),
-  m_mr %>% rename(rate = male_mr, rate_low = male_mr_low,
-                  rate_upp = male_mr_upp) %>% mutate(Rate = "Male"),
-  f_mr %>% rename(rate = female_mr, rate_low = female_mr_low,
-                  rate_upp = female_mr_upp) %>% mutate(Rate = "Female")) %>%
-  select(Rate, Deaths = n_died, MR = rate, Low = rate_low, Upp = rate_upp)
+mr_tab <- dplyr::bind_rows(
+  cmr %>% dplyr::rename(rate = cmr, rate_low = cmr_low, rate_upp = cmr_upp) %>%
+    dplyr::mutate(Rate = "Crude"),
+  u5mr %>% dplyr::rename(rate = u5mr, rate_low = u5mr_low, rate_upp = u5mr_upp) %>%
+    dplyr::mutate(Rate = "Under-5"),
+  m_mr %>% dplyr::rename(rate = male_mr, rate_low = male_mr_low,
+                  rate_upp = male_mr_upp) %>% dplyr::mutate(Rate = "Male"),
+  f_mr %>% dplyr::rename(rate = female_mr, rate_low = female_mr_low,
+                  rate_upp = female_mr_upp) %>% dplyr::mutate(Rate = "Female")) %>%
+  dplyr::select(Rate, Deaths = n_died, MR = rate, Low = rate_low, Upp = rate_upp)
 
 mr_tab %>%
-  gt() %>%
-  tab_header(title = "Mortality Rates - Direct Estimation") %>%
-  fmt_number(columns = c(MR, Low, Upp), decimals = 2) %>%
-  fmt_number(columns = Deaths, decimals = 0) %>%
-  cols_merge(columns = c(MR, Low, Upp), pattern = "{1} ({2}, {3})") %>%
-  cols_label(MR = rate_lab)
+  gt::gt() %>%
+  gt::tab_header(title = "Mortality Rates - Direct Estimation") %>%
+  gt::fmt_number(columns = c(MR, Low, Upp), decimals = 2) %>%
+  gt::fmt_number(columns = Deaths, decimals = 0) %>%
+  gt::cols_merge(columns = c(MR, Low, Upp), pattern = "{1} ({2}, {3})") %>%
+  gt::cols_label(MR = rate_lab)
 
 ## Alternative for surveys with no migration data (param use_mid_interval_alt):
 ## denominator = (mid-interval population) x recall days, where
 ## mid-interval population = end population + half deaths - half births
 if (use_mid_interval_alt) {
 mr_mid <- svy_hh %>%
-  mutate(mid_pop = nb_present + 0.5*nb_died - 0.5*nb_birth) %>%
-  summarise(
-    Deaths = survey_total(nb_died),
-    MR = survey_ratio(nb_died * rate_mult, mid_pop * recall_days,
+  dplyr::mutate(mid_pop = nb_present + 0.5*nb_died - 0.5*nb_birth) %>%
+  dplyr::summarise(
+    Deaths = srvyr::survey_total(nb_died),
+    MR = srvyr::survey_ratio(nb_died * rate_mult, mid_pop * recall_days,
                       vartype = "ci"))
 mr_mid_tab <- mr_mid %>%
-  gt() %>%
-  tab_header(title = "Mortality Rate - Mid-Interval Denominator") %>%
-  fmt_number(columns = c(MR, MR_low, MR_upp), decimals = 2) %>%
-  cols_merge(columns = c(MR, MR_low, MR_upp), pattern = "{1} ({2}, {3})") %>%
-  cols_label(MR = rate_lab)
+  gt::gt() %>%
+  gt::tab_header(title = "Mortality Rate - Mid-Interval Denominator") %>%
+  gt::fmt_number(columns = c(MR, MR_low, MR_upp), decimals = 2) %>%
+  gt::cols_merge(columns = c(MR, MR_low, MR_upp), pattern = "{1} ({2}, {3})") %>%
+  gt::cols_label(MR = rate_lab)
 }
 ## printed at top level so knitr renders it
 if (use_mid_interval_alt) mr_mid_tab
@@ -1132,21 +1142,21 @@ if (use_mid_interval_alt) mr_mid_tab
 ## person-days, so tbl_regression shows it without rescaling.
 ## FIX: current survey versions require every formula variable to be in the
 ## design, so the offset is built as a design column (rate_mult is not).
-mod_cmr <- svyglm(died ~ 1 + offset(cmr_offset),
-                  design = svy_pop %>% mutate(cmr_offset = log(obstime/rate_mult)),
+mod_cmr <- survey::svyglm(died ~ 1 + offset(cmr_offset),
+                  design = svy_pop %>% dplyr::mutate(cmr_offset = log(obstime/rate_mult)),
                   family = quasipoisson())
 
-tbl_regression(mod_cmr, exponentiate = TRUE, intercept = TRUE,
+gtsummary::tbl_regression(mod_cmr, exponentiate = TRUE, intercept = TRUE,
                label = list(`(Intercept)` ~ "Crude mortality rate")) %>%
-  modify_header(estimate ~ paste0("**", rate_lab, "**")) %>%
-  modify_column_hide(p.value)          # p-value not meaningful for a rate
+  gtsummary::modify_header(estimate ~ paste0("**", rate_lab, "**")) %>%
+  gtsummary::modify_column_hide(p.value)          # p-value not meaningful for a rate
 
 ## M:F mortality rate ratio
-mod_mf <- svyglm(died ~ sex + offset(log(obstime)), design = svy_pop,
+mod_mf <- survey::svyglm(died ~ sex + offset(log(obstime)), design = svy_pop,
                  family = quasipoisson())
 
-tbl_regression(mod_mf, exponentiate = TRUE) %>%
-  modify_header(estimate ~ "**Rate Ratio**")
+gtsummary::tbl_regression(mod_mf, exponentiate = TRUE) %>%
+  gtsummary::modify_header(estimate ~ "**Rate Ratio**")
 ## sexFemale row = female:male rate ratio; invert for M:F
 
 ## U5 vs 5+ rate ratio - same structure
@@ -1155,9 +1165,9 @@ tbl_regression(mod_mf, exponentiate = TRUE) %>%
 # tbl_regression(mod_u5, exponentiate = TRUE) %>%
 #   modify_header(estimate ~ "**Rate Ratio**")
 
-## Adjusted models: add covariates, e.g. died ~ sex + u5 + aire
+## Adjusted models: add covariates, e.g. died ~ sex + u5 + group
 ## Aim for >10 deaths per model parameter (check: sum(df_pop$died))
-# mod_adj <- svyglm(died ~ sex + u5 + aire + offset(log(obstime)),
+# mod_adj <- svyglm(died ~ sex + u5 + group + offset(log(obstime)),
 #                   design = svy_pop, family = quasipoisson())
 # tbl_regression(mod_adj, exponentiate = TRUE) %>%
 #   modify_header(estimate ~ "**Rate Ratio**")
@@ -1171,15 +1181,15 @@ tbl_regression(mod_mf, exponentiate = TRUE) %>%
 #| fig-cap: Deaths by Month of Death
 
 epi_death <- df_death %>%
-  filter(!is.na(death_date)) %>%
-  mutate(month = floor_date(death_date, "month")) %>%
-  count(month, sex) %>%
-  ggplot(aes(x = month, y = n, fill = sex)) +
-  geom_col(color = "white", linewidth = 0.1) +
-  scale_x_date(breaks = "1 month", date_labels = "%b %y", expand = c(0,0)) +
-  scale_y_continuous(expand = c(0,0)) +
-  scale_fill_manual(values = c("#66C2A5", "#7570B3")) + # Color blind palette
-  labs(x = "Month", y = "Deaths") +
+  dplyr::filter(!is.na(death_date)) %>%
+  dplyr::mutate(month = lubridate::floor_date(death_date, "month")) %>%
+  dplyr::count(month, sex) %>%
+  ggplot2::ggplot(ggplot2::aes(x = month, y = n, fill = sex)) +
+  ggplot2::geom_col(color = "white", linewidth = 0.1) +
+  ggplot2::scale_x_date(breaks = "1 month", date_labels = "%b %y", expand = c(0,0)) +
+  ggplot2::scale_y_continuous(expand = c(0,0)) +
+  ggplot2::scale_fill_manual(values = c("#66C2A5", "#7570B3")) + # Color blind palette
+  ggplot2::labs(x = "Month", y = "Deaths") +
   epicurve_theme
 epi_death
 
@@ -1192,18 +1202,18 @@ epi_death
 #| tbl-cap: Death Characteristics
 
 t1_death <- df_death %>%
-  select(sex, death_age_grp, death_cause, death_place, death_care) %>%
-  tbl_summary(
-    statistic = list(all_categorical() ~ "{n} ({p}%)"),
-    digits = list(all_categorical() ~ c(0, 1)),
-    type = all_categorical() ~ "categorical",
+  dplyr::select(sex, death_age_grp, death_cause, death_place, death_care) %>%
+  gtsummary::tbl_summary(
+    statistic = list(gtsummary::all_categorical() ~ "{n} ({p}%)"),
+    digits = list(gtsummary::all_categorical() ~ c(0, 1)),
+    type = gtsummary::all_categorical() ~ "categorical",
     label = list(sex ~ "Sex",
                  death_age_grp ~ "Age Group",
                  death_cause ~ "Reported Cause",
                  death_place ~ "Place of Death",
                  death_care ~ "Care Sought Before Death"),
     missing_text = "Missing") %>%
-  bold_labels()
+  gtsummary::bold_labels()
 t1_death
 
 ```
@@ -1215,15 +1225,15 @@ t1_death
 #| fig-cap: Age and Sex of Deaths
 
 pyr_death <- df_death %>%
-  filter(!is.na(death_age_grp), !is.na(sex)) %>%
-  plot_age_pyramid(
+  dplyr::filter(!is.na(death_age_grp), !is.na(sex)) %>%
+  apyramid::age_pyramid(
     age_group = death_age_grp,
     split_by = sex,
     proportional = TRUE,
     na.rm = TRUE) +
-  scale_fill_manual(values = c("#66C2A5", "#7570B3")) + # Color blind palette
-  labs(y = "Percent of Deaths", x = "Age Group") +
-  scale_y_continuous(labels = function(x) scales::percent_format()(abs(x))) +
+  ggplot2::scale_fill_manual(values = c("#66C2A5", "#7570B3")) + # Color blind palette
+  ggplot2::labs(y = "Percent of Deaths", x = "Age Group") +
+  ggplot2::scale_y_continuous(labels = function(x) scales::percent_format()(abs(x))) +
   epicurve_theme
 pyr_death
 
@@ -1238,40 +1248,40 @@ pyr_death
 
 ## Birth characteristics
 t1_birth <- df_birth %>%
-  select(sex, birth_place) %>%
-  tbl_summary(
-    statistic = list(all_categorical() ~ "{n} ({p}%)"),
-    digits = list(all_categorical() ~ c(0, 1)),
-    type = all_categorical() ~ "categorical",
+  dplyr::select(sex, birth_place) %>%
+  gtsummary::tbl_summary(
+    statistic = list(gtsummary::all_categorical() ~ "{n} ({p}%)"),
+    digits = list(gtsummary::all_categorical() ~ c(0, 1)),
+    type = gtsummary::all_categorical() ~ "categorical",
     label = list(
       ## FIX: label for preg_stat removed; it is not in the table and newer gtsummary errors on it
       sex ~ "Sex",
       birth_place ~ "Place of Birth"),
     missing_text = "Missing") %>%
-  bold_labels()
+  gtsummary::bold_labels()
 t1_birth
 
 ## Crude birth rate per 1,000 mid-interval population, annualized.
 ## survey_ratio() incorporates the design for variance estimation.
 cbr <- svy_hh %>%
-  mutate(mid_pop = nb_present + 0.5*nb_died + 0.5*nb_depart -
+  dplyr::mutate(mid_pop = nb_present + 0.5*nb_died + 0.5*nb_depart -
                    0.5*nb_birth - 0.5*nb_arrive) %>%
-  summarise(
-    Births = survey_total(nb_birth),
-    Rate = survey_ratio(
+  dplyr::summarise(
+    Births = srvyr::survey_total(nb_birth),
+    Rate = srvyr::survey_ratio(
       numerator = nb_birth * cbr_mult / recall_days,
       denominator = mid_pop,
       vartype = "ci"))
 
 cbr %>%
-  mutate(Measure = "Crude birth rate") %>%
-  select(Measure, Births, Rate, Low = Rate_low, Upp = Rate_upp) %>%
-  gt() %>%
-  tab_header(title = "Crude Birth Rate") %>%
-  fmt_number(columns = c(Rate, Low, Upp), decimals = 2) %>%
-  fmt_number(columns = Births, decimals = 0) %>%
-  cols_merge(columns = c(Rate, Low, Upp), pattern = "{1} ({2}, {3})") %>%
-  cols_label(Rate = "Births / 1,000 / Year")
+  dplyr::mutate(Measure = "Crude birth rate") %>%
+  dplyr::select(Measure, Births, Rate, Low = Rate_low, Upp = Rate_upp) %>%
+  gt::gt() %>%
+  gt::tab_header(title = "Crude Birth Rate") %>%
+  gt::fmt_number(columns = c(Rate, Low, Upp), decimals = 2) %>%
+  gt::fmt_number(columns = Births, decimals = 0) %>%
+  gt::cols_merge(columns = c(Rate, Low, Upp), pattern = "{1} ({2}, {3})") %>%
+  gt::cols_label(Rate = "Births / 1,000 / Year")
 
 ```
 
@@ -1281,66 +1291,66 @@ cbr %>%
 
 ```{r}
 #| label: tbl-mig
-#| tbl-cap: Migration Events by Area
+#| tbl-cap: Migration Events by Group
 
 t1_mig <- df_mig %>%
-  select(aire, mig_type, sex, arrive_reas, depart_reas) %>%
-  tbl_summary(
-    by = aire,
-    statistic = list(all_categorical() ~ "{n} ({p}%)"),
-    digits = list(all_categorical() ~ c(0, 1)),
-    type = all_categorical() ~ "categorical",
+  dplyr::select(group, mig_type, sex, arrive_reas, depart_reas) %>%
+  gtsummary::tbl_summary(
+    by = if (has_group) "group" else NULL,
+    statistic = list(gtsummary::all_categorical() ~ "{n} ({p}%)"),
+    digits = list(gtsummary::all_categorical() ~ c(0, 1)),
+    type = gtsummary::all_categorical() ~ "categorical",
     label = list(mig_type ~ "Type",
                  sex ~ "Sex",
                  arrive_reas ~ "Arrival Reason",
                  depart_reas ~ "Departure Reason"),
     missing = "no") %>%
-  add_overall(last = TRUE) %>%
-  bold_labels()
+  gtsummary::bold_labels()
+if (has_group) t1_mig <- gtsummary::add_overall(t1_mig, last = TRUE)
 t1_mig
 
 ## Displaced households and people (household-level move question)
 df_hh %>%
-  summarise(
+  dplyr::summarise(
     `Displaced Households` = sum(displaced_hh),
     `People in Displaced Households` = sum(nb_ppl[displaced_hh == 1])) %>%
-  gt() %>%
-  tab_header(title = "Displaced Households") %>%
-  fmt_number(decimals = 0)
+  gt::gt() %>%
+  gt::tab_header(title = "Displaced Households") %>%
+  gt::fmt_number(decimals = 0)
 
-## Individual movements, displacement, and missing persons by area
+## Individual movements, displacement, and missing persons by group
 df_mig %>%
-  group_by(aire) %>%
-  summarise(nb_arrive = sum(arrive),
+  dplyr::group_by(group) %>%
+  dplyr::summarise(nb_arrive = sum(arrive),
             nb_depart = sum(depart),
-            nb_displaced = sum(case_when(
+            nb_displaced = sum(dplyr::case_when(
               arrive_reas == "Displaced" | depart_reas == "Displaced" ~ 1,
               TRUE ~ 0)),
             nb_missing = sum(missing_pp)) %>%
-  gt() %>%
-  tab_header(title = "Displacement and Missing Persons") %>%
-  fmt_number(columns = c(nb_arrive, nb_depart, nb_displaced, nb_missing),
+  gt::gt() %>%
+  gt::tab_header(title = "Displacement and Missing Persons") %>%
+  gt::fmt_number(columns = c(nb_arrive, nb_depart, nb_displaced, nb_missing),
              decimals = 0) %>%
-  cols_label(aire = "Area", nb_arrive = "Arrivals",
+  gt::cols_label(group = "Group", nb_arrive = "Arrivals",
              nb_depart = "Departures", nb_displaced = "Displaced",
              nb_missing = "Missing/Unaccounted")
 
 ## Net migration as a share of the mid-interval population: if large
 ## (e.g. >10%), discuss migration prominently when interpreting rates
 df_hh2 %>%
-  group_by(aire) %>%
-  summarise(nb_arrive = sum(nb_arrive),
+  dplyr::group_by(group) %>%
+  dplyr::summarise(nb_arrive = sum(nb_arrive),
             nb_depart = sum(nb_depart),
             mid_pop   = sum(nb_present + 0.5*nb_died + 0.5*nb_depart -
                             0.5*nb_birth - 0.5*nb_arrive)) %>%
-  mutate(net_mig = nb_arrive - nb_depart,
+  dplyr::mutate(net_mig = nb_arrive - nb_depart,
          pct_pop = round(net_mig / mid_pop * 100, digits = 1)) %>%
-  gt() %>%
-  tab_header(title = "Net Migration Relative to Mid-Interval Population") %>%
-  fmt_number(columns = c(nb_arrive, nb_depart, mid_pop), decimals = 0) %>%
-  fmt_number(columns = pct_pop, decimals = 1) %>%
-  cols_merge(columns = c(net_mig, pct_pop), pattern = "{1} ({2}%)") %>%
-  cols_label(aire = "Area", nb_arrive = "Arrivals",
+  gt::gt() %>%
+  gt::tab_header(title = "Net Migration Relative to Mid-Interval Population") %>%
+  gt::fmt_number(columns = c(nb_arrive, nb_depart, mid_pop), decimals = 0) %>%
+  gt::fmt_number(columns = pct_pop, decimals = 1) %>%
+  gt::cols_merge(columns = c(net_mig, pct_pop), pattern = "{1} ({2}%)") %>%
+  gt::cols_label(group = "Group", nb_arrive = "Arrivals",
              nb_depart = "Departures", mid_pop = "Mid-Interval Population",
              net_mig = "Net Migration (% of Population)")
 

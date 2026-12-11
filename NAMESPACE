@@ -2,8 +2,12 @@
 
 export(CBSTool)
 export(MortalityData)
+export(MortalityDeathsData)
+export(MortalityMigrationData)
 export(MortalityProtocol)
 export(MortalityReport)
+export(MortalityRosterData)
+export(MortalityWomenData)
 export(RHSTool)
 export(run_app)
 import(shiny)

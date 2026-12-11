@@ -106,26 +106,29 @@ app_tools_editors_config <- function() {
 # ==============================================================================
 app_data_config <- function() {
   defs <- app_tool_definitions()
-  slot <- function(key, label, class, link, pattern) {
-    list(key = key, label = label, class = class, link = link, pattern = pattern)
+  slot <- function(key, label, class, link, pattern, args = NULL) {
+    list(key = key, label = label, class = class, link = link, pattern = pattern, args = args)
   }
-  hh <- function(code) slot(paste0(code, "_household"), "Household data", MortalityData, FALSE, "household|hh|main")
-  roster <- function(code) slot(paste0(code, "_individual"), "Individual roster data", phr::IndividualData, TRUE, "roster|individual|member|person")
-  women <- function(code) slot(paste0(code, "_woman"), "Women individual data", phr::WomanIndividualData, TRUE, "wom[ae]n|repro")
-  deaths <- function(code) slot(paste0(code, "_death"), "Deaths individual data", phr::DeathIndividualData, TRUE, "death|mortal")
+  hh <- function(code) slot(paste0(code, "_household"), "Household data", MortalityData, FALSE, "household|hh|main",
+                            args = list(mortality_type = code))
+  roster <- function(code) slot(paste0(code, "_individual"), "Individual roster data", MortalityRosterData, TRUE, "roster|individual|member|person")
+  women <- function(code) slot(paste0(code, "_woman"), "Women individual data", MortalityWomenData, TRUE, "wom[ae]n|repro")
+  deaths <- function(code) slot(paste0(code, "_death"), "Deaths individual data", MortalityDeathsData, TRUE, "death|mortal")
+  migration <- function(code) slot(paste0(code, "_migration"), "Migration individual data", MortalityMigrationData, TRUE, "migration|mig|arrival|departure")
 
   groups <- list(
     list(id = "tool_rhs_v1", title = "RHS", tab = "RHS", shared_file = TRUE,
-         slots = list(hh("rhs"), roster("rhs"), women("rhs"), deaths("rhs"))),
+         slots = list(hh("rhs"), roster("rhs"), women("rhs"), deaths("rhs"), migration("rhs"))),
     list(id = "tool_cbs_v1", title = "CBS", tab = "CBS", shared_file = TRUE,
-         slots = list(hh("cbs"), women("cbs"), deaths("cbs")))
+         slots = list(hh("cbs"), women("cbs"), deaths("cbs"), migration("cbs")))
   )
 
   phrshiny::phr_data_config(
     groups = groups,
     tools = defs,
     link_names = c(rhs_individual = "roster", rhs_woman = "women", rhs_death = "deaths",
-                   cbs_woman = "women", cbs_death = "deaths"),
+                   rhs_migration = "migration",
+                   cbs_woman = "women", cbs_death = "deaths", cbs_migration = "migration"),
     link_by_self = "uuid", link_by_other = "hh_uuid",
     parent_class = "MortalityData",
     uuid_patterns = c("uuid", "_uuid", "person_id", "individual_id", "instanceID", "_id", "hhid", "hh_id", "id"),
@@ -147,6 +150,7 @@ app_data_config <- function() {
 app_goals_config <- function() {
   fld <- phrshiny::phr_goals_field
   sec <- phrshiny::phr_goals_section
+  yes_no <- c("Not set" = "", "Yes" = "TRUE", "No" = "FALSE")
   general <- phrshiny::phr_goals_form_panel(
     "General Information",
     list(sec("Assessment Metadata", list(
@@ -155,10 +159,43 @@ app_goals_config <- function() {
       fld("month_year", "Month/Year")
     )))
   )
+  shared <- phrshiny::phr_goals_form_panel(
+    "Shared Report Settings",
+    list(sec("Report", list(
+      fld("author", "Report Author"),
+      fld("rate_unit", "Mortality Rate Unit", type = "select",
+          choices = c("Not set" = "", "Per 10,000 per day" = "per_10000_day", "Per 1,000 per year" = "per_1000_year")),
+      fld("age_max", "Plausible Maximum Age (years)", type = "numeric")
+    )))
+  )
+  rhs <- phrshiny::phr_goals_form_panel(
+    "RHS Settings",
+    list(sec("Retrospective Household Survey", list(
+      fld("recall_start", "Recall Period Start", type = "date"),
+      fld("hh_target", "Target Households per Cluster", type = "numeric"),
+      fld("hh_size_max", "Plausible Maximum Household Size", type = "numeric"),
+      fld("keep_missing_persons", "Keep Missing Persons in Denominator", type = "select", choices = yes_no),
+      fld("use_mid_interval_alt", "Also Show Mid-interval Rate", type = "select", choices = yes_no)
+    ))),
+    group = "RHS"
+  )
+  cbs <- phrshiny::phr_goals_form_panel(
+    "CBS Settings",
+    list(sec("Community-Based Surveillance", list(
+      fld("surv_type", "Surveillance Type", type = "select", choices = c("Not set" = "", "Exhaustive", "Sentinel")),
+      fld("pop_table", "Denominators File (path)"),
+      fld("prop_u5", "Proportion Under 5 Years (0-1)", type = "numeric"),
+      fld("prop_male", "Proportion Male (0-1)", type = "numeric")
+    ))),
+    group = "CBS"
+  )
   phrshiny::phr_goals_config(
-    info_panels = list(general),
+    info_panels = list(general, shared, rhs, cbs),
     goal_statements = character(0),
     objective_presets = list(),
+    secondary_sources = FALSE,
+    framework_svg = FALSE,
+    objectives = FALSE,
     complete_key = "goals_complete"
   )
 }
@@ -177,6 +214,13 @@ app_goals_state <- function(proto) {
     !is.null(x) && length(x) > 0 && any(!is.na(x) & nzchar(trimws(as.character(x))))
   }, logical(1)))
   list(any = any_content)
+}
+
+app_goals_status <- function(ctx) {
+  p <- ctx$module("protocol")
+  if (is.null(p)) return("grey")
+  if (isTRUE(app_goals_complete_rv(ctx$session)())) return("green")
+  if (isTRUE(app_goals_state(p)$any)) "yellow" else "red"
 }
 
 app_tools_status <- function(ctx) {
@@ -228,6 +272,9 @@ app_workflow <- function() {
   step <- phrshiny::phr_workflow_step
   phrshiny::phr_workflow(
     steps = list(
+      step("goals", "Assessment Info",
+           "Describe the assessment and set the report parameters.",
+           "glyphicon-list-alt", status = app_goals_status),
       step("tool_design", "Tool Design",
            "Add the RHS and/or CBS tools, then validate and export them.",
            "glyphicon-wrench", status = app_tools_status),
@@ -245,7 +292,7 @@ app_workflow <- function() {
            "glyphicon-file")
     ),
     sidebar = list(
-      list(value = "tool_design"), list(value = "planning"), list(value = "import"),
+      list(value = "goals"), list(value = "tool_design"), list(value = "planning"), list(value = "import"),
       list(value = "monitoring"), list(value = "reporting")
     )
   )
