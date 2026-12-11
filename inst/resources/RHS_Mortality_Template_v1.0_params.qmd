@@ -42,9 +42,11 @@ execute:
                         HOW TO USE THIS TEMPLATE
 PARAMETERIZED VERSION: inputs are Quarto params (YAML header). Set them in the
 header, with `quarto render <file> -P name:value`, or from R with
-quarto::quarto_render(execute_params = list(...)). Any missing, NULL, NA or
-invalid param falls back to its default and the render carries on; the
-"params-summary" chunk lists what was used.
+quarto::quarto_render(execute_params = list(...)). Params are referenced
+directly as params$name. Each chunk starts with a guard that checks the params
+it needs; a missing, NULL, NA or invalid param falls back to a safe default (or
+skips the affected check) and the render carries on. The "params-summary" chunk
+lists what was supplied and any fallbacks used.
 
   location      text   report location (default "[Location]")
   author        text   report author (default "[Name]")
@@ -53,7 +55,8 @@ invalid param falls back to its default and the render carries on; the
   rhs_roster_data     data   roster data (df_dem), same form
   rhs_births_data     data   births data (df_preg), same form
   rhs_deaths_data     data   deaths data (df_death), same form
-  rhs_migration_data  data   migration data (df_mig), same form  recall_start  date   YYYY-MM-DD, start of the recall period
+  rhs_migration_data  data   migration data (df_mig), same form
+  recall_start  date   YYYY-MM-DD, start of the recall period
   recall_end    date   YYYY-MM-DD, end of data collection
   design        text   "cluster" (weights = hh_target/achieved, ids = cluster)
                        or "simple" (self-weighted, ids = 1)
@@ -136,38 +139,20 @@ options(tibble.print_max = 500)
 #| label: Parameters
 #| include: false
 
-## All survey-specific values are resolved here from the YAML params and reused
-## throughout. Later chunks read only the plain variables created below, never
-## `params` directly.
-
-## ---- Guard layer ---------------------------------------------------------
-## A missing, NULL, NA, empty or invalid param never stops the render: it falls
-## back to the default below, and the fallback is recorded in `param_notes`.
-
-param_defaults <- list(
-  location     = "[Location]",
-  author       = "[Name]",
-  rhs_household_data = "",
-  rhs_roster_data    = "",
-  rhs_births_data    = "",
-  rhs_deaths_data    = "",
-  rhs_migration_data = "",  recall_start = "2024-12-01",
-  recall_end   = "2025-06-30",
-  design       = "cluster",
-  hh_target    = 10,
-  hh_size_max  = 30,
-  rate_unit    = "per_10000_day",
-  age_max      = 110,
-  keep_missing_persons = FALSE,
-  use_mid_interval_alt = FALSE,
-  group        = "")
+## The YAML params are referenced directly as `params$name` throughout. Each
+## chunk that uses them starts with a guard that checks they are present and
+## valid. A missing, NULL, NA, empty or invalid param never stops the render:
+## the dependent step uses a safe fallback (or is skipped), and the problem is
+## recorded in `param_notes` and shown in the params-summary chunk.
 
 if (!exists("params", inherits = TRUE)) params <- list()   # interactive use
 
 param_notes <- character()
 note_param  <- function(msg) {
-  param_notes <<- c(param_notes, msg)
-  warning(msg, call. = FALSE)
+  if (!msg %in% param_notes) {
+    param_notes <<- c(param_notes, msg)
+    warning(msg, call. = FALSE)
+  }
 }
 
 is_blank <- function(v) {
@@ -175,52 +160,29 @@ is_blank <- function(v) {
     (is.character(v) && !all(nzchar(trimws(v))))
 }
 
-get_param <- function(name) {
+## TRUE when params[[name]] is present and valid for `type`; otherwise notes it.
+param_ok <- function(name, type = c("date", "number", "choice"),
+                     allowed = NULL, min = -Inf, max = Inf) {
+  type <- match.arg(type)
   v <- tryCatch(params[[name]], error = function(e) NULL)
-  if (is_blank(v)) param_defaults[[name]] else v
+  ok <- !is_blank(v) && length(v) == 1 && switch(
+    type,
+    date   = !is.na(tryCatch(as.Date(v), error = function(e) NA)),
+    number = {n <- suppressWarnings(as.numeric(v)); !is.na(n) && n >= min && n <= max},
+    choice = as.character(v) %in% allowed)
+  if (!ok) note_param(paste0("param '", name, "' is missing or invalid"))
+  ok
 }
 
-get_text <- function(name) as.character(get_param(name))[1]
-
-get_choice <- function(name, allowed) {
-  v <- get_text(name)
-  if (v %in% allowed) return(v)
-  note_param(paste0("param '", name, "' = '", v, "' is not one of ",
-                    paste(allowed, collapse = "/"), "; using default '",
-                    param_defaults[[name]], "'"))
-  param_defaults[[name]]
-}
-
-get_date <- function(name) {
-  v <- tryCatch(as.Date(get_param(name)), error = function(e) NA)
-  if (length(v) != 1 || is.na(v)) {
-    note_param(paste0("param '", name, "' is not a valid date; using default ",
-                      param_defaults[[name]]))
-    v <- as.Date(param_defaults[[name]])
+## TRUE when both recall dates are valid and in order
+recall_params_ok <- function() {
+  ok <- param_ok("recall_start", "date") & param_ok("recall_end", "date")
+  if (ok && as.Date(params$recall_end) < as.Date(params$recall_start)) {
+    note_param("param 'recall_end' is before 'recall_start'")
+    ok <- FALSE
   }
-  v
+  ok
 }
-
-get_num <- function(name, min = -Inf, max = Inf) {
-  v <- suppressWarnings(as.numeric(get_param(name))[1])
-  if (is.na(v) || v < min || v > max) {
-    note_param(paste0("param '", name, "' is not a valid number in [", min,
-                      ", ", max, "]; using default ", param_defaults[[name]]))
-    v <- param_defaults[[name]]
-  }
-  v
-}
-
-get_bool <- function(name) {
-  v <- get_param(name)
-  if (is.character(v)) v <- tolower(trimws(v)) %in% c("true", "yes", "1", "t")
-  isTRUE(as.logical(v))
-}
-
-## ---- Resolved values -----------------------------------------------------
-
-report_location <- get_text("location")
-report_author   <- get_text("author")
 
 ## Datasets are passed in by the app (data frames, or paths to .rds files).
 ## Returns NULL when absent unless `required`, in which case the render stops.
@@ -237,72 +199,32 @@ read_param_data <- function(name, required = TRUE) {
   NULL
 }
 
-## Recall period. Person-time runs from recall_start to each household's
-## interview date. recall_end is only used to check for events recorded
-## after data collection should have ended.
-recall_start <- get_date("recall_start")
-recall_end   <- get_date("recall_end")
-if (recall_end < recall_start) {
-  note_param("recall_end is before recall_start; using the default period")
-  recall_start <- as.Date(param_defaults$recall_start)
-  recall_end   <- as.Date(param_defaults$recall_end)
-}
-recall_days  <- as.numeric(recall_end - recall_start + 1)
-
-## Survey design: "cluster" or "simple" (used in the household import chunk
-## and the survey design objects).
-##  cluster: two-stage cluster (PPS + SRS/systematic within cluster).
-##   hh_target = planned households per cluster; weight = target/achieved.
-##  simple: one-stage simple/systematic/GIS sample -> self-weighted
-##   (weights set to 1, ids = 1; hh_target unused)
-design    <- get_choice("design", c("cluster", "simple"))
-hh_target <- get_num("hh_target", min = 1)
-
-## Rate units
-rate_unit <- get_choice("rate_unit", c("per_10000_day", "per_1000_year"))
-if (rate_unit == "per_10000_day") {
-  rate_mult <- 10000                # deaths / 10,000 person-days
-  rate_lab  <- "Deaths / 10,000 / Day"
-} else {
-  rate_mult <- 1000 * 365.25        # deaths / 1,000 person-years
-  rate_lab  <- "Deaths / 1,000 / Year"
-}
-
-## Birth Rate units
-cbr_mult <- 1000 * 365.25
-
-## Plausible value ranges for outlier checks
-age_max     <- get_num("age_max", min = 1)
-hh_size_max <- get_num("hh_size_max", min = 1)
-
-## Analysis options (default FALSE = original behaviour)
-keep_missing_persons <- get_bool("keep_missing_persons")
-use_mid_interval_alt <- get_bool("use_mid_interval_alt")
-
-## Optional grouping column of the household data (replaces the former
-## context-specific `aire`). Column names are cleaned like the data itself.
-group_var <- get_text("group")
-group_var <- if (is_blank(group_var)) "" else janitor::make_clean_names(group_var)
+## Rate units, survey design and recall period are read straight from `params`
+## in the chunks that use them (see the guard at the start of each chunk):
+##  design: "cluster" = two-stage cluster (PPS + SRS/systematic within cluster),
+##   weight = hh_target/achieved households per cluster; "simple" = one-stage
+##   simple/systematic/GIS sample, self-weighted (weights 1, ids = 1).
+##  rate_unit: "per_10000_day" (default) or "per_1000_year".
+##  recall period: person-time runs from recall_start to each household's
+##   interview date; recall_end only checks for events recorded after data
+##   collection should have ended.
 ```
 
 ```{r}
 #| label: params-summary
 #| include: false
 
-## Parameters in effect, and any that fell back to a default
-cat("Parameters in effect\n")
-cat("  location     :", report_location, "\n")
-cat("  author       :", report_author, "\n")
-cat("  recall period:", format(recall_start), "to", format(recall_end), "\n")
-cat("  design       :", design, " hh_target:", hh_target, "\n")
-cat("  rate_unit    :", rate_unit, "\n")
-cat("  age_max      :", age_max, " hh_size_max:", hh_size_max, "\n")
-cat("  keep_missing_persons:", keep_missing_persons,
-    " use_mid_interval_alt:", use_mid_interval_alt, "\n")
-cat("  group        :", if (nzchar(group_var)) group_var else "(none)", "\n")
+## Parameters as supplied (before any chunk-level fallback)
+cat("Parameters supplied\n")
+for (nm in c("location", "author", "recall_start", "recall_end", "design",
+             "hh_target", "rate_unit", "age_max", "hh_size_max",
+             "keep_missing_persons", "use_mid_interval_alt", "group")) {
+  v <- tryCatch(params[[nm]], error = function(e) NULL)
+  cat(sprintf("  %-22s: %s\n", nm,
+              if (is_blank(v)) "(not set)" else paste(format(v), collapse = ", ")))
+}
 if (length(param_notes)) {
-  cat("Fell back to defaults:\n", paste0("  - ", param_notes, collapse = "\n"),
-      "\n")
+  cat("Fallbacks used:\n", paste0("  - ", param_notes, collapse = "\n"), "\n")
 }
 
 ```
@@ -314,6 +236,14 @@ if (length(param_notes)) {
 ```{r}
 #| label: import-household data
 #| include: false
+
+## Guard: the group column and the cluster-design weights depend on params
+group_var   <- if (is_blank(params$group)) "" else janitor::make_clean_names(params$group)
+use_cluster <- !identical(params$design, "simple")      # default: cluster
+if (use_cluster && !param_ok("hh_target", "number", min = 1)) {
+  note_param("cluster weights need a valid 'hh_target'; households are self-weighted")
+  use_cluster <- FALSE
+}
 
 ## FIX: the survey sheet is read once; df_all and df_hh both derive from it
 ## (v1.0 imported and cleaned the same sheet twice).
@@ -360,11 +290,11 @@ df_hh <- df_raw %>%
   dplyr::mutate(dplyr::across(tidyselect::matches("date"), ~as.Date(lubridate::parse_date_time(.x, 
           orders = c("dmy", "ymd", "mdy", "dmy HM", "ymd HM"), 
           quiet = TRUE)))) %>%
-  ## Design weights, set by the `design` param:
+  ## Design weights, set by the `design` param (see use_cluster guard above):
   ##  cluster: design weight = planned/achieved households per cluster
   ##  simple:  simple/systematic/GIS design -> self-weighted (weight 1)
   dplyr::group_by(cluster) %>%
-  dplyr::mutate(svyw_hh = if (design == "cluster") hh_target/dplyr::n() else 1) %>%
+  dplyr::mutate(svyw_hh = if (use_cluster) params$hh_target/dplyr::n() else 1) %>%
   dplyr::ungroup() %>%
   dplyr::mutate(
     uid = paste0(cluster, "_", hh_nb),
@@ -377,6 +307,9 @@ df_hh <- df_raw %>%
     ## displacement flags from the household-move questions
     displaced_hh = dplyr::case_when(hh_move == 1 &
                              hh_move_reas == "Displaced" ~ 1, TRUE ~ 0))
+
+writexl::write_xlsx(df_hh, "test_hh.xlsx")
+
 
 # names(df_hh)
 # tabyl(df_hh$group)
@@ -416,12 +349,14 @@ df_dem <- read_param_data("rhs_roster_data") %>%
                     breaks = c(-1, 4.99, 9, 14.99, 49, 64, 117),
                     labels = c("0-4","5-9","10-14","15-49","50-64","65+")),
          ## household-level variables carried onto each person
-         date = df_hh$date[match(id, df_hh$id)],
-         group = df_hh$group[match(id, df_hh$id)],
-         cluster = df_hh$cluster[match(id, df_hh$id)],
-         hh_nb = df_hh$hh_nb[match(id, df_hh$id)],
-         uid = df_hh$uid[match(id, df_hh$id)],
-         svyw_hh = df_hh$svyw_hh[match(id, df_hh$id)])
+         date = df_hh$today[match(submission_uuid, df_hh$uuid)],
+         group = df_hh$zone[match(submission_uuid, df_hh$uuid)],
+         cluster = df_hh$cluster[match(submission_uuid, df_hh$uuid)],
+         hh_nb = df_hh$hh_nb[match(submission_uuid, df_hh$uuid)],
+         uid = df_hh$uid[match(submission_uuid, df_hh$uuid)],
+         svyw_hh = df_hh$svyw_hh[match(submission_uuid, df_hh$uuid)])
+
+writexl::write_xlsx(df_dem, "test_demographics.xlsx")
 
 # tabyl(df_dem$sex)
 # tabyl(df_dem$age_group)
@@ -453,12 +388,12 @@ df_preg <- read_param_data("rhs_births_data") %>%
     epi_wk = aweek::date2week(preg_date, floor_day = TRUE, factor = TRUE),
     epi_date = aweek::week2date(epi_wk, floor_day = TRUE),
     ## household-level variables carried onto each birth record
-    date = df_hh$date[match(id, df_hh$id)],
-    group = df_hh$group[match(id, df_hh$id)],
-    cluster = df_hh$cluster[match(id, df_hh$id)],
-    hh_nb = df_hh$hh_nb[match(id, df_hh$id)],
-    uid = df_hh$uid[match(id, df_hh$id)],
-    svyw_hh = df_hh$svyw_hh[match(id, df_hh$id)])
+    date = df_hh$today[match(submission_uuid, df_hh$uuid)],
+    group = df_hh$zone[match(submission_uuid, df_hh$uuid)],
+    cluster = df_hh$cluster[match(submission_uuid, df_hh$uuid)],
+    hh_nb = df_hh$hh_nb[match(submission_uuid, df_hh$uuid)],
+    uid = df_hh$uid[match(submission_uuid, df_hh$uuid)],
+    svyw_hh = df_hh$svyw_hh[match(submission_uuid, df_hh$uuid)])
 
 ## FIX: filter() had no data argument
 df_birth <- df_preg %>% dplyr::filter(preg_stat == "Birth")
@@ -466,6 +401,8 @@ df_birth <- df_preg %>% dplyr::filter(preg_stat == "Birth")
 ## The population-dataframe chunk selects a `birth` column from df_birth; add
 ## it if the form export does not already have one.
 if (!"birth" %in% names(df_birth)) df_birth$birth <- 1
+
+writexl::write_xlsx(df_birth, "test_births.xlsx")
 
 
 ```
@@ -499,12 +436,14 @@ df_death <- read_param_data("rhs_deaths_data") %>%
          ## care-seeking were not collected
          death_place = factor(death_place),
          death_care = factor(death_care, levels = c("Yes", "No")),
-         date = df_hh$date[match(id, df_hh$id)],
-         group = df_hh$group[match(id, df_hh$id)],
-         cluster = df_hh$cluster[match(id, df_hh$id)],
-         hh_nb = df_hh$hh_nb[match(id, df_hh$id)],
-         uid = df_hh$uid[match(id, df_hh$id)],
-         svyw_hh = df_hh$svyw_hh[match(id, df_hh$id)])
+         date = df_hh$today[match(submission_uuid, df_hh$uuid)],
+         group = df_hh$zone[match(submission_uuid, df_hh$uuid)],
+         cluster = df_hh$cluster[match(submission_uuid, df_hh$uuid)],
+         hh_nb = df_hh$hh_nb[match(submission_uuid, df_hh$uuid)],
+         uid = df_hh$uid[match(submission_uuid, df_hh$uuid)],
+         svyw_hh = df_hh$svyw_hh[match(submission_uuid, df_hh$uuid)])
+
+writexl::write_xlsx(df_death, "test_deaths.xlsx")
 
 # tabyl(df_death$death_cause)
 
@@ -542,12 +481,12 @@ df_mig <- read_param_data("rhs_migration_data") %>%
          ## (kidnapping, disappearance, detention, arrest)
          missing_pp = dplyr::case_when(
            depart_reas %in% c("Kidnapping/Disappearance") ~ 1, TRUE ~ 0),
-         date = df_hh$date[match(id, df_hh$id)],
-         group = df_hh$group[match(id, df_hh$id)],
-         cluster = df_hh$cluster[match(id, df_hh$id)],
-         hh_nb = df_hh$hh_nb[match(id, df_hh$id)],
-         uid = df_hh$uid[match(id, df_hh$id)],
-         svyw_hh = df_hh$svyw_hh[match(id, df_hh$id)])
+         date = df_hh$today[match(submission_uuid, df_hh$uuid)],
+         group = df_hh$zone[match(submission_uuid, df_hh$uuid)],
+         cluster = df_hh$cluster[match(submission_uuid, df_hh$uuid)],
+         hh_nb = df_hh$hh_nb[match(submission_uuid, df_hh$uuid)],
+         uid = df_hh$uid[match(submission_uuid, df_hh$uuid)],
+         svyw_hh = df_hh$svyw_hh[match(submission_uuid, df_hh$uuid)])
 
 ## Split for the population data frame:
 ## Arrivals still present -> already in the HH roster; join arrival date on
@@ -619,25 +558,47 @@ df_death %>%
 ## Events recorded outside the recall period.
 ## Before recall_start -> telescoping; after interview date -> entry error.
 
-df_death %>%
-  dplyr::filter(death_date < recall_start | death_date > date |
-         death_date > recall_end) %>%
-  dplyr::select(id, uid, death_date, date)
+## Guard: if the recall params are missing/invalid, only the checks that do not
+## depend on them (event after the interview date) are run. A check that cannot
+## run on this data (e.g. a missing column) returns an empty result instead of
+## stopping the render.
+recall_ok <- recall_params_ok()
+before_start <- function(x) if (recall_ok) x < params$recall_start else FALSE
+after_end    <- function(x) if (recall_ok) x > params$recall_end else FALSE
+safe_check <- function(expr, what) {
+  tryCatch(expr, error = function(e) {
+    note_param(paste0("recall check for ", what, " skipped: ", conditionMessage(e)))
+    data.frame()
+  })
+}
 
-df_birth %>%
-  dplyr::filter(preg_date < recall_start | preg_date > date |
-         preg_date > recall_end) %>%
-  dplyr::select(id, uid, preg_date, date)
+safe_check(
+  df_death %>%
+    dplyr::filter(before_start(death_date) | death_date > date |
+           after_end(death_date)) %>%
+    dplyr::select(id, uid, death_date, date),
+  "deaths")
 
-df_mig %>%
-  dplyr::filter(arrive_date < recall_start | arrive_date > date |
-         depart_date < recall_start | depart_date > date) %>%
-  dplyr::select(id, uid, arrive_date, depart_date, date)
+safe_check(
+  df_birth %>%
+    dplyr::filter(before_start(preg_date) | preg_date > date |
+           after_end(preg_date)) %>%
+    dplyr::select(id, uid, preg_date, date),
+  "births")
+
+safe_check(
+  df_mig %>%
+    dplyr::filter(before_start(arrive_date) | arrive_date > date |
+           before_start(depart_date) | depart_date > date) %>%
+    dplyr::select(id, uid, arrive_date, depart_date, date),
+  "migration")
 
 ## Interview dates outside the data collection window
-df_hh %>%
-  dplyr::filter(date < recall_start | date > recall_end) %>%
-  dplyr::select(id, uid, date)
+safe_check(
+  df_hh %>%
+    dplyr::filter(before_start(date) | after_end(date)) %>%
+    dplyr::select(id, uid, date),
+  "interview dates")
 
 ```
 
@@ -645,10 +606,20 @@ df_hh %>%
 #| label: check-outliers
 #| include: false
 
+## Guard: plausible-range limits come from params; a missing/invalid limit
+## skips only that upper-limit check (the lower-bound checks still run)
+age_max_ok     <- param_ok("age_max", "number", min = 1)
+hh_size_max_ok <- param_ok("hh_size_max", "number", min = 1)
+
 ## Implausible ranges
-df_dem %>% dplyr::filter(age > age_max | age < 0) %>% dplyr::select(id, uid, age)
-df_death %>% dplyr::filter(death_age > age_max) %>% dplyr::select(id, uid, death_age)
-df_hh %>% dplyr::filter(nb_ppl > hh_size_max | nb_ppl < 1) %>%
+df_dem %>%
+  dplyr::filter(age < 0 | (if (age_max_ok) age > params$age_max else FALSE)) %>%
+  dplyr::select(id, uid, age)
+df_death %>%
+  dplyr::filter(if (age_max_ok) death_age > params$age_max else FALSE) %>%
+  dplyr::select(id, uid, death_age)
+df_hh %>%
+  dplyr::filter(nb_ppl < 1 | (if (hh_size_max_ok) nb_ppl > params$hh_size_max else FALSE)) %>%
   dplyr::select(id, uid, nb_ppl)
 
 ## Distribution checks: age heaping, digit preference, extreme values
@@ -731,9 +702,17 @@ df_mig %>%
 ## One row per person observed at any point in the recall period.
 ## Person-time (obstime, days) is calculated individually.
 
+## Guard: person-time cannot be calculated without a valid recall period
+if (!recall_params_ok()) {
+  stop("Person-time needs valid 'recall_start' and 'recall_end' params ",
+       "(YYYY-MM-DD, end on or after start).", call. = FALSE)
+}
+recall_days <- as.numeric(as.Date(params$recall_end) - as.Date(params$recall_start) + 1)
+keep_missing <- isTRUE(params$keep_missing_persons)
+
 ## Attach birth dates to infants in the roster
 df_pop_u1 <- df_dem %>% dplyr::filter(age <= 1) %>%
-  dplyr::left_join(df_birth %>% dplyr::select(id, sex, birth_date, birth),
+  dplyr::left_join(df_birth %>% dplyr::select(id, sex, preg_date, birth),
             by = c("id", "sex"),
             multiple = "first", keep = FALSE)
 
@@ -761,7 +740,7 @@ df_pop <- dplyr::bind_rows(
 df_pop %<>%
   dplyr::mutate(
     row = dplyr::row_number(),
-    birth = dplyr::case_when(!is.na(birth_date) ~ 1, TRUE ~ 0),
+    birth = dplyr::case_when(!is.na(preg_date) ~ 1, TRUE ~ 0),
     died = dplyr::case_when(died == 1 ~ 1, TRUE ~ 0),
     arrive = dplyr::case_when(!is.na(arrive_date) ~ 1, TRUE ~ 0),
     depart = dplyr::case_when(!is.na(depart_date) ~ 1, TRUE ~ 0),
@@ -771,22 +750,22 @@ df_pop %<>%
 
     ## person-time start: recall start, or birth/arrival if later
     date_start = dplyr::case_when(
-      !is.na(arrive_date) & arrive_date > recall_start ~ arrive_date,
-      !is.na(birth_date) & birth_date > recall_start ~ birth_date,
-      TRUE ~ recall_start),
+      !is.na(arrive_date) & arrive_date > as.Date(params$recall_start) ~ phrutils::phr_convert_date(arrive_date),
+      !is.na(preg_date) & preg_date > as.Date(params$recall_start) ~ phrutils::phr_convert_date(preg_date),
+      TRUE ~ as.Date(params$recall_start)),
 
     ## person-time end: death or departure date, else interview date.
     ## Missing/unaccounted persons are truncated at departure by default
     ## (treated as out-migration since vital status is unknown).
     date_end = dplyr::case_when(
-      died == 1 ~ death_date,
+      died == 1 ~ phrutils::phr_convert_date(death_date),
       depart == 1 & (is.na(arrive_date) | depart_date > arrive_date)
-        ~ depart_date,
-      TRUE ~ date),
+        ~ phrutils::phr_convert_date(depart_date),
+      TRUE ~ phrutils::phr_convert_date(date)),
     ## Param keep_missing_persons = true: retain missing persons to the
     ## interview date instead (increases denominator; sensitivity analysis)
-    date_end = dplyr::case_when(keep_missing_persons & missing_pp == 1 ~ date,
-                         TRUE ~ date_end),
+    date_end = dplyr::case_when(keep_missing & missing_pp == 1 ~ phrutils::phr_convert_date(date),
+                         TRUE ~ phrutils::phr_convert_date(date_end)),
 
     obstime = as.numeric(date_end - date_start + 1),
     obstime = dplyr::case_when(obstime > recall_days ~ recall_days,
@@ -824,7 +803,10 @@ df_hh2 <- df_pop %>%
 ## design = "cluster": ids = cluster. design = "simple" (one-stage
 ## simple/systematic/GIS samples, svyw_hh = 1): ids = 1.
 
-if (design == "cluster") {
+## Guard: design param ("cluster" default; anything but "simple" is cluster)
+use_cluster <- !identical(params$design, "simple")
+
+if (use_cluster) {
   svy_hh <- df_hh2 %>%
     srvyr::as_survey_design(
       ids = cluster,
@@ -886,9 +868,9 @@ rio::export(data, paste0("Clean_Data_", Sys.Date(), ".xlsx"))
 
 # Survey report
 
-**Location:** `r report_location` &nbsp;|&nbsp; **Prepared by:** `r report_author`
+**Location:** `r if (is_blank(params$location)) "[Location]" else params$location` &nbsp;|&nbsp; **Prepared by:** `r if (is_blank(params$author)) "[Name]" else params$author`
 
-Recall period `r format(recall_start, "%d %b %Y")` to `r format(recall_end, "%d %b %Y")` (`r recall_days` days). All proportions and rates below account for the survey design and weights.
+Recall period `r format(as.Date(params$recall_start), "%d %b %Y")` to `r format(as.Date(params$recall_end), "%d %b %Y")` (`r recall_days` days). All proportions and rates below account for the survey design and weights.
 
 ## Response and population
 
@@ -1042,6 +1024,16 @@ pyr_pop
 ```{r}
 #| label: mr-direct
 
+## Guard: derived from params$rate_unit; anything but "per_1000_year" falls
+## back to the default per 10,000 person-days
+if (identical(params$rate_unit, "per_1000_year")) {
+  rate_mult <- 1000 * 365.25
+  rate_lab  <- "Deaths / 1,000 / Year"
+} else {
+  rate_mult <- 10000
+  rate_lab  <- "Deaths / 10,000 / Day"
+}
+
 # Rates use individually calculated person-time (obstime) as the denominator,
 # which accounts for births, deaths, and in/out migration. If migration data
 # were not collected, use the mid-interval alternative at the end of the chunk.
@@ -1109,7 +1101,7 @@ mr_tab %>%
 ## Alternative for surveys with no migration data (param use_mid_interval_alt):
 ## denominator = (mid-interval population) x recall days, where
 ## mid-interval population = end population + half deaths - half births
-if (use_mid_interval_alt) {
+if (isTRUE(params$use_mid_interval_alt)) {
 mr_mid <- svy_hh %>%
   dplyr::mutate(mid_pop = nb_present + 0.5*nb_died - 0.5*nb_birth) %>%
   dplyr::summarise(
@@ -1124,13 +1116,22 @@ mr_mid_tab <- mr_mid %>%
   gt::cols_label(MR = rate_lab)
 }
 ## printed at top level so knitr renders it
-if (use_mid_interval_alt) mr_mid_tab
+if (isTRUE(params$use_mid_interval_alt)) mr_mid_tab
 ```
 
 ### Modelled rates and rate ratios
 
 ```{r}
 #| label: mr-model
+
+## Guard: rate unit from params$rate_unit (default per 10,000 person-days)
+if (identical(params$rate_unit, "per_1000_year")) {
+  rate_mult <- 1000 * 365.25
+  rate_lab  <- "Deaths / 1,000 / Year"
+} else {
+  rate_mult <- 10000
+  rate_lab  <- "Deaths / 10,000 / Day"
+}
 
 #A Poisson regression with person-time offset gives the same crude rate as
 # direct estimation but allows covariate adjustment and rate ratios. svyglm
@@ -1262,6 +1263,7 @@ t1_birth <- df_birth %>%
 t1_birth
 
 ## Crude birth rate per 1,000 mid-interval population, annualized.
+cbr_mult <- 1000 * 365.25
 ## survey_ratio() incorporates the design for variance estimation.
 cbr <- svy_hh %>%
   dplyr::mutate(mid_pop = nb_present + 0.5*nb_died + 0.5*nb_depart -

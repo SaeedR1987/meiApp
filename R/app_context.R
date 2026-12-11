@@ -153,26 +153,19 @@ app_goals_config <- function() {
   yes_no <- c("Not set" = "", "Yes" = "TRUE", "No" = "FALSE")
   general <- phrshiny::phr_goals_form_panel(
     "General Information",
-    list(sec("Assessment Metadata", list(
-      fld("assessment_title", "Assessment Title"),
-      fld("country_name", "Country Name"),
-      fld("month_year", "Month/Year")
-    )))
-  )
-  shared <- phrshiny::phr_goals_form_panel(
-    "Shared Report Settings",
-    list(sec("Report", list(
-      fld("author", "Report Author"),
-      fld("rate_unit", "Mortality Rate Unit", type = "select",
-          choices = c("Not set" = "", "Per 10,000 per day" = "per_10000_day", "Per 1,000 per year" = "per_1000_year")),
-      fld("age_max", "Plausible Maximum Age (years)", type = "numeric")
-    )))
+    list(
+      sec("Assessment Metadata", list(
+        fld("assessment_title", "Assessment Title"),
+        fld("country_name", "Country Name"),
+        fld("month_year", "Month/Year")
+      )),
+      sec("Report", list(fld("author", "Report Author")))
+    )
   )
   rhs <- phrshiny::phr_goals_form_panel(
     "RHS Settings",
     list(sec("Retrospective Household Survey", list(
       fld("recall_start", "Recall Period Start", type = "date"),
-      fld("hh_target", "Target Households per Cluster", type = "numeric"),
       fld("hh_size_max", "Plausible Maximum Household Size", type = "numeric"),
       fld("keep_missing_persons", "Keep Missing Persons in Denominator", type = "select", choices = yes_no),
       fld("use_mid_interval_alt", "Also Show Mid-interval Rate", type = "select", choices = yes_no)
@@ -183,14 +176,13 @@ app_goals_config <- function() {
     "CBS Settings",
     list(sec("Community-Based Surveillance", list(
       fld("surv_type", "Surveillance Type", type = "select", choices = c("Not set" = "", "Exhaustive", "Sentinel")),
-      fld("pop_table", "Denominators File (path)"),
       fld("prop_u5", "Proportion Under 5 Years (0-1)", type = "numeric"),
       fld("prop_male", "Proportion Male (0-1)", type = "numeric")
     ))),
     group = "CBS"
   )
   phrshiny::phr_goals_config(
-    info_panels = list(general, shared, rhs, cbs),
+    info_panels = list(general, rhs, cbs),
     goal_statements = character(0),
     objective_presets = list(),
     secondary_sources = FALSE,

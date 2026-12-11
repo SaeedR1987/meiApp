@@ -43,7 +43,7 @@ app_ui <- function(request) {
           fluid = TRUE,
 
           tabPanel(textOutput("tab_title_goals", inline = TRUE), value = "goals",
-                   phrshiny::mod_phr_goals_ui("goals", config = app_goals_config())),
+                   phrshiny::mod_phr_goals_ui("goals", config = app_goals_config(), groups_inline = FALSE)),
           tabPanel(textOutput("tab_title_tool_design", inline = TRUE), value = "tool_design",
                    phrshiny::mod_phr_tools_master_ui("tools_master", tools = app_tool_definitions()),
                    shiny::div(
@@ -69,6 +69,7 @@ app_ui <- function(request) {
           tabPanel(textOutput("tab_title_reporting", inline = TRUE), value = "reporting",
                    shiny::tagList(
                      mod_report_group_ui("report_group"),
+                     phrshiny::mod_phr_goals_groups_ui("goals", config = app_goals_config()),
                      phrshiny::mod_phr_reporting_ui("reporting")
                    ))
         )
@@ -123,41 +124,46 @@ golem_add_external_resources <- function() {
 #' @param lang Language code.
 #' @noRd
 app_menu_ui <- function(lang = "en") {
-  tags$li(class = "dropdown",
-    tags$a(href = "#", class = "dropdown-toggle",
-           phrutils::phr_txt("File", lang = lang), `data-toggle` = "dropdown"),
-    tags$ul(class = "dropdown-menu",
-      tags$li(
-        tags$a(href = "#", id = "new_project_btn",
-               onclick = "Shiny.setInputValue('new_project_btn', Date.now());",
-               tags$span(class = "glyphicon glyphicon-file"),
-               " ", phrutils::phr_txt("New Project", lang = lang))
-      ),
-      tags$li(
-        tags$div(
-          style = "padding: 5px 15px;",
-          shiny::fileInput(
-            "load_project_file",
-            label = NULL,
-            accept = paste0(".", app_context()$file_ext),
-            buttonLabel = phrutils::phr_txt("Open Project", lang = lang),
-            placeholder = phrutils::phr_txt("No file selected", lang = lang)
-          )
+  file_menu <- list(
+    "new_project_btn",
+    tags$li(
+      tags$div(
+        style = "padding: 5px 15px;",
+        shiny::fileInput(
+          "load_project_file",
+          label = NULL,
+          accept = paste0(".", app_context()$file_ext),
+          buttonLabel = phrutils::phr_txt("Open Project", lang = lang),
+          placeholder = phrutils::phr_txt("No file selected", lang = lang)
         )
-      ),
-      tags$li(class = "divider"),
-      tags$li(
-        tags$a(href = "#", id = "save_project_btn",
-               onclick = "Shiny.setInputValue('save_project_btn', Date.now());",
-               tags$span(class = "glyphicon glyphicon-floppy-disk"),
-               " ", phrutils::phr_txt("Save Project", lang = lang))
-      ),
-      tags$li(
-        tags$a(href = "#", id = "save_project_as_btn",
-               onclick = "document.getElementById('save_project').click();",
-               tags$span(class = "glyphicon glyphicon-floppy-save"),
-               " ", phrutils::phr_txt("Save Project As...", lang = lang))
       )
-    )
+    ),
+    "-",
+    "save_project_btn",
+    tags$li(
+      tags$a(href = "#", id = "save_project_as_btn",
+             onclick = "document.getElementById('save_project').click();",
+             tags$span(class = "glyphicon glyphicon-floppy-save"),
+             " ", phrutils::phr_txt("Save Project As...", lang = lang))
+    ),
+    "-",
+    "debug_toggle",
+    "-",
+    "exit_app_btn"
+  )
+
+  # Standard phrshiny menus; Settings omits Context Settings
+  std <- phrshiny::phr_menu_standard()
+  phrshiny::phr_menu_bar(
+    list(
+      File = file_menu,
+      Edit = std$Edit,
+      View = std$View,
+      Export = std$Export,
+      Settings = "preferences_btn",
+      Help = replace(std$Help, std$Help == "about_btn",
+                     list(list(id = "about_btn", label = "About MEI")))
+    ),
+    lang = lang
   )
 }
