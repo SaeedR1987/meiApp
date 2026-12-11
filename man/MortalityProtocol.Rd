@@ -25,6 +25,7 @@ Community-Based Survey (\link{CBSTool}).
 \subsection{Public methods}{
   \itemize{
     \item \href{#method-MortalityProtocol-initialize}{\code{MortalityProtocol$new()}}
+    \item \href{#method-MortalityProtocol-get_sample_table}{\code{MortalityProtocol$get_sample_table()}}
     \item \href{#method-MortalityProtocol-add_tools}{\code{MortalityProtocol$add_tools()}}
     \item \href{#method-MortalityProtocol-get_allowable_tools}{\code{MortalityProtocol$get_allowable_tools()}}
     \item \href{#method-MortalityProtocol-clone}{\code{MortalityProtocol$clone()}}
@@ -47,7 +48,6 @@ Community-Based Survey (\link{CBSTool}).
   <li><span class="pkg-link" data-pkg="phr" data-topic="SurveyProtocol" data-id="diagnose_coherence"><a href='../../phr/html/SurveyProtocol.html#method-SurveyProtocol-diagnose_coherence'><code>phr::SurveyProtocol$diagnose_coherence()</code></a></span></li>
   <li><span class="pkg-link" data-pkg="phr" data-topic="SurveyProtocol" data-id="get_frame_column"><a href='../../phr/html/SurveyProtocol.html#method-SurveyProtocol-get_frame_column'><code>phr::SurveyProtocol$get_frame_column()</code></a></span></li>
   <li><span class="pkg-link" data-pkg="phr" data-topic="SurveyProtocol" data-id="get_quarto_params"><a href='../../phr/html/SurveyProtocol.html#method-SurveyProtocol-get_quarto_params'><code>phr::SurveyProtocol$get_quarto_params()</code></a></span></li>
-  <li><span class="pkg-link" data-pkg="phr" data-topic="SurveyProtocol" data-id="get_sample_table"><a href='../../phr/html/SurveyProtocol.html#method-SurveyProtocol-get_sample_table'><code>phr::SurveyProtocol$get_sample_table()</code></a></span></li>
   <li><span class="pkg-link" data-pkg="phr" data-topic="SurveyProtocol" data-id="get_sampling_methods"><a href='../../phr/html/SurveyProtocol.html#method-SurveyProtocol-get_sampling_methods'><code>phr::SurveyProtocol$get_sampling_methods()</code></a></span></li>
   <li><span class="pkg-link" data-pkg="phr" data-topic="SurveyProtocol" data-id="get_strata_names"><a href='../../phr/html/SurveyProtocol.html#method-SurveyProtocol-get_strata_names'><code>phr::SurveyProtocol$get_strata_names()</code></a></span></li>
   <li><span class="pkg-link" data-pkg="phr" data-topic="SurveyProtocol" data-id="post_sync_state"><a href='../../phr/html/SurveyProtocol.html#method-SurveyProtocol-post_sync_state'><code>phr::SurveyProtocol$post_sync_state()</code></a></span></li>
@@ -71,6 +71,22 @@ Community-Based Survey (\link{CBSTool}).
       \item{\code{...}}{Arguments passed to \code{phr::SurveyProtocol$new()}.}
     }
     \if{html}{\out{</div>}}
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-MortalityProtocol-get_sample_table"></a>}}
+\if{latex}{\out{\hypertarget{method-MortalityProtocol-get_sample_table}{}}}
+\subsection{\code{MortalityProtocol$get_sample_table()}}{
+  Sample table across both designs.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{MortalityProtocol$get_sample_table()}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    Data frame of the RHS and CBS sample tables with a \code{design}
+column, or \code{NULL} when both are empty.
   }
 }
 

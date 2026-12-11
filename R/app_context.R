@@ -230,8 +230,8 @@ app_planning_state <- function(proto) {
     is.data.frame(x) && nrow(x) > 0L
   }
   list(
-    size_rows = has_rows("sample_object", "sample_table"),
-    drawn = has_rows("sampling_frame", "drawn_sample_full")
+    size_rows = has_rows("..sample_rhs", "sample_table") || has_rows("..sample_cbs", "sample_table"),
+    drawn = has_rows("..frame_rhs", "drawn_sample_full") || has_rows("..frame_cbs", "drawn_sample_full")
   )
 }
 
@@ -255,8 +255,26 @@ app_sample_size_config <- function() {
     site_methods = c("SRS - equal allocation" = "simple_random_even",
                      "Cluster (PPS)" = "cluster"),
     hh_methods = c("SRS" = "simple_random", "Systematic" = "systematic"),
-    site_method_designs = phrshiny::phr_default_site_method_designs(),
-    selected_calculators = names(cals)
+    site_method_designs = c(
+      phrshiny::phr_default_site_method_designs(),
+      exhaustive = "simple_random", sentinel_pps = "cluster",
+      sentinel_purposive = "simple_random"
+    ),
+    selected_calculators = names(cals),
+    sample_fields = c(RHS = "..sample_rhs", CBS = "..sample_cbs"),
+    frame_fields = c(RHS = "..frame_rhs", CBS = "..frame_cbs"),
+    design_methods = list(
+      RHS = list(
+        site = c("SRS" = "simple_random_even", "Cluster (PPS)" = "cluster"),
+        hh = c("SRS" = "simple_random", "Systematic" = "systematic")
+      ),
+      CBS = list(
+        site = c("Exhaustive" = "exhaustive",
+                 "Sentinel (PPS)" = "sentinel_pps",
+                 "Sentinel (Purposive)" = "sentinel_purposive"),
+        hh = NULL
+      )
+    )
   )
 }
 

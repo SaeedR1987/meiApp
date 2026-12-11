@@ -14,7 +14,24 @@ MortalityProtocol <- R6::R6Class(
     #' @param ... Arguments passed to `phr::SurveyProtocol$new()`.
     initialize = function(...) {
       super$initialize(...)
+      private$..sample_rhs <- phr::Sample$new()
+      private$..sample_cbs <- phr::Sample$new()
+      private$..frame_rhs <- phr::SamplingFrame$new()
+      private$..frame_cbs <- phr::SamplingFrame$new()
       invisible(self)
+    },
+
+    #' @description Sample table across both designs.
+    #' @return Data frame of the RHS and CBS sample tables with a `design`
+    #'   column, or `NULL` when both are empty.
+    get_sample_table = function() {
+      tabs <- Map(function(design, field) {
+        tbl <- private[[field]]$get_sample_table()
+        if (is.data.frame(tbl) && nrow(tbl) > 0L) cbind(design = design, tbl) else NULL
+      }, c("RHS", "CBS"), c("..sample_rhs", "..sample_cbs"))
+      tabs <- Filter(Negate(is.null), tabs)
+      if (!length(tabs)) return(NULL)
+      do.call(rbind, c(unname(tabs), list(make.row.names = FALSE)))
     },
 
     #' @description Add a mortality tool by name.
@@ -69,6 +86,31 @@ MortalityProtocol <- R6::R6Class(
     }
   ),
   private = list(
+    # One Sample object per survey design; add strata to the one matching
+    # the Design chosen in Planning and Sampling.
+    ..sample_rhs = NULL,
+    ..sample_cbs = NULL,
+    ..frame_rhs = NULL,
+    ..frame_cbs = NULL,
+
+    ..additional_get_fields = function() {
+      c(super$..additional_get_fields(), "..sample_rhs", "..sample_cbs",
+        "..frame_rhs", "..frame_cbs")
+    },
+    ..additional_set_fields = function() {
+      c(super$..additional_set_fields(), "..sample_rhs", "..sample_cbs",
+        "..frame_rhs", "..frame_cbs")
+    },
+    ..additional_call_fields = function() {
+      c(super$..additional_call_fields(), "..sample_rhs", "..sample_cbs",
+        "..frame_rhs", "..frame_cbs")
+    },
+
+    # Feeds the inherited sampling flags with the combined RHS + CBS table
+    ..sample_table_from_nested = function() {
+      tryCatch(self$get_sample_table(), error = function(e) NULL)
+    },
+
     # A function (not a list) so the generators resolve at call time,
     # independent of file collation order.
     ..mortality_tools = function() {
