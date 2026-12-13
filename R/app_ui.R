@@ -64,8 +64,10 @@ app_ui <- function(request) {
                    phrshiny::mod_phr_planning_sample_size_ui("planning_sample_size", config = app_sample_size_config())),
           tabPanel(textOutput("tab_title_import", inline = TRUE), value = "import",
                    phrshiny::mod_phr_data_import_ui("data_import")),
-          tabPanel(textOutput("tab_title_monitoring", inline = TRUE), value = "monitoring",
-                   uiOutput("phr_ph_monitoring")),
+          tabPanel(textOutput("tab_title_standardization", inline = TRUE), value = "standardization",
+                   phrshiny::mod_phr_data_standardization_ui("data_standardization")),
+          tabPanel(textOutput("tab_title_quality", inline = TRUE), value = "quality",
+                   phrshiny::mod_phr_data_quality_ui("data_quality")),
           tabPanel(textOutput("tab_title_reporting", inline = TRUE), value = "reporting",
                    shiny::tagList(
                      mod_report_group_ui("report_group"),

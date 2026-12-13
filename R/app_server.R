@@ -49,6 +49,8 @@ app_server <- function(input, output, session) {
   # ---- Modules ----
   data_config <- app_data_config()
   phrshiny::mod_phr_data_import_server("data_import", data_config, lang_r)
+  phrshiny::mod_phr_data_standardization_server("data_standardization", data_config, lang_r)
+  phrshiny::mod_phr_data_quality_server("data_quality", data_config, lang_r)
 
   # Mirror imported datasets into the report's ..datasets (also covers dataset
   # removal and project loads). Recreates the report if none is registered.

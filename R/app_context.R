@@ -138,7 +138,11 @@ app_data_config <- function() {
       link_id = "Household identifier",
       shared_file_note = "Sheet of the household file",
       load_parent_first = "Load the household data file first.",
-      import_help = "Select the survey file, then assign a sheet to each dataset type. Rows without a sheet are ignored."
+      import_help = "Select the survey file, then assign a sheet to each dataset type. Rows without a sheet are ignored.",
+      monitor_empty_title = "No household data available",
+      monitor_empty_text = "Import a Household dataset in the Data Import step to see monitoring summaries.",
+      monitor_points = "Household points",
+      monitor_no_gps = "No household GPS variables (gps_lat, gps_lon) are mapped in the variable map."
     )
   )
 }
@@ -252,7 +256,7 @@ app_sample_size_config <- function() {
   cals <- phrshiny::phr_default_sample_calculators()[c("rate", "plan")]
   phrshiny::phr_sample_size_config(
     calculators = cals,
-    site_methods = c("SRS - equal allocation" = "simple_random_even",
+    site_methods = c("SRS" = "proportional",
                      "Cluster (PPS)" = "cluster"),
     hh_methods = c("SRS" = "simple_random", "Systematic" = "systematic"),
     site_method_designs = c(
@@ -265,7 +269,7 @@ app_sample_size_config <- function() {
     frame_fields = c(RHS = "..frame_rhs", CBS = "..frame_cbs"),
     design_methods = list(
       RHS = list(
-        site = c("SRS" = "simple_random_even", "Cluster (PPS)" = "cluster"),
+        site = c("SRS" = "proportional", "Cluster (PPS)" = "cluster"),
         hh = c("SRS" = "simple_random", "Systematic" = "systematic")
       ),
       CBS = list(
@@ -278,8 +282,77 @@ app_sample_size_config <- function() {
   )
 }
 
+app_quality_complete_rv <- function(session) phrshiny::phr_quality_complete_rv(session)
+app_std_complete_rv <- function(session) phrshiny::phr_std_complete_rv(session)
+
+# Data monitoring and quality, per analytics object: red = no monitoring
+# tables, yellow = generated, green = marked complete (`complete` = keys).
+app_quality_state <- function(datasets, analytics, complete = character(0)) {
+  if (!length(datasets %||% list())) return(list(per = character(0), overall = "grey"))
+  an <- analytics %||% list()
+  per <- vapply(names(an), function(k) {
+    m <- tryCatch(an[[k]]$tables$monitoring, error = function(e) NULL)
+    if (!length(m)) "red" else if (k %in% complete) "green" else "yellow"
+  }, character(1))
+  overall <- if (!length(per) || all(per == "red")) "red"
+  else if (all(per == "green")) "green" else "yellow"
+  list(per = per, overall = overall)
+}
+
 app_workflow <- function() {
   step <- phrshiny::phr_workflow_step
+  dot <- phrshiny::phr_status_dot
+  tbl <- phrshiny::phr_status_table
+  flag <- function(o, f) isTRUE(tryCatch(o$get(field = f), error = function(e) FALSE))
+  datasets <- function(ctx) ctx$module("datasets") %||% list()
+  analytics <- function(ctx) ctx$module("analytics") %||% list()
+
+  std_status <- function(ctx) {
+    ds <- datasets(ctx)
+    if (!length(ds)) return("grey")
+    an_names <- as.character(names(analytics(ctx)))
+    std <- vapply(ds, function(o) "standardized" %in%
+                    tryCatch(phrshiny::phr_available_stages(o), error = function(e) character(0)), logical(1))
+    all_dots <- all(vapply(names(ds), function(nm) {
+      flag(ds[[nm]], "..validated") && flag(ds[[nm]], "..standardized") &&
+        any(startsWith(an_names, paste0(nm, " / ")))
+    }, logical(1)))
+    all_marked <- all(names(ds) %in% app_std_complete_rv(ctx$session)())
+    if (all_dots || all_marked) "green" else if (!any(std)) "red" else "yellow"
+  }
+  std_detail <- function(ctx) {
+    ds <- datasets(ctx)
+    if (!length(ds)) return(NULL)
+    tx <- ctx$tx
+    an_names <- as.character(names(analytics(ctx)))
+    dd <- function(ok, yes, no) dot(if (ok) "green" else "red", if (ok) tx(yes) else tx(no))
+    row <- function(label, fn) list(label = label, cells = lapply(names(ds), function(nm) fn(nm, ds[[nm]])))
+    tbl(names(ds), list(
+      row(tx("Validation"), function(nm, o) dd(flag(o, "..validated"), "Validated", "Not validated")),
+      row(tx("Standardization"), function(nm, o) dd(flag(o, "..standardized"), "Standardized", "Not standardized")),
+      row(tx("Generate Analytics"), function(nm, o)
+        dd(any(startsWith(an_names, paste0(nm, " / "))), "Analytics generated", "Not generated"))
+    ))
+  }
+
+  quality_st <- function(ctx) {
+    app_quality_state(datasets(ctx), analytics(ctx), app_quality_complete_rv(ctx$session)())
+  }
+  quality_detail <- function(ctx) {
+    qs <- quality_st(ctx)
+    tx <- ctx$tx
+    ttl <- c(grey = tx("No data imported"), red = tx("Analytics and monitoring tables not generated"),
+             yellow = tx("Monitoring tables generated, not marked complete"), green = tx("Marked complete"))
+    keys <- names(qs$per)
+    if (!length(keys)) {
+      return(tbl(NULL, list(list(label = tx("Checks Reviewed"),
+                                 cells = list(dot(qs$overall, ttl[[qs$overall]]))))))
+    }
+    tbl(keys, list(list(label = tx("Checks Reviewed"),
+                        cells = lapply(keys, function(k) dot(qs$per[[k]], ttl[[qs$per[[k]]]])))),
+        vertical = TRUE)
+  }
+
   phrshiny::phr_workflow(
     steps = list(
       step("goals", "Assessment Info",
@@ -294,16 +367,19 @@ app_workflow <- function() {
       step("import", "Data Import", "Import the collected data.",
            "glyphicon-import",
            status = function(ctx) if (length(ctx$module("datasets") %||% list())) "green" else "red"),
-      step("monitoring", "Data Monitoring and Quality",
-           "Monitor data collection progress and data quality.",
-           "glyphicon-eye-open", placeholder = TRUE),
+      step("standardization", "Data Standardization",
+           "Standardize the imported data to the expected structure and variables.",
+           "glyphicon-sort-by-attributes", status = std_status, detail = std_detail),
+      step("quality", "Data Monitoring and Quality",
+           "Monitor data collection progress and review data quality checks.",
+           "glyphicon-check", status = function(ctx) quality_st(ctx)$overall, detail = quality_detail),
       step("reporting", "Reporting",
            "Generate the assessment report.",
            "glyphicon-file")
     ),
     sidebar = list(
       list(value = "goals"), list(value = "tool_design"), list(value = "planning"), list(value = "import"),
-      list(value = "monitoring"), list(value = "reporting")
+      list(value = "standardization"), list(value = "quality"), list(value = "reporting")
     )
   )
 }
