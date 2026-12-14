@@ -254,6 +254,8 @@ app_planning_status <- function(ctx) {
 # Calculators and sampling methods offered in Planning and Sampling.
 app_sample_size_config <- function() {
   cals <- phrshiny::phr_default_sample_calculators()[c("rate", "plan")]
+  cals$rate <- app_calc_rate()
+  cals$plan <- app_calc_plan()
   phrshiny::phr_sample_size_config(
     calculators = cals,
     site_methods = c("SRS" = "proportional",
