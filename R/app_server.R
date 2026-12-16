@@ -44,7 +44,7 @@ app_server <- function(input, output, session) {
 
   phrshiny::phr_workflow_server(input, output, session, app_workflow(), mei_session, lang_r)
 
-  phrshiny::mod_phr_reporting_server("reporting", lang_r = lang_r)
+  mod_report_actions_server("reporting", lang_r = lang_r)
 
   # ---- Modules ----
   data_config <- app_data_config()

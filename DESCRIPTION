@@ -22,6 +22,7 @@ Imports:
     pkgload,
     R6,
     readxl,
+    rhandsontable,
     writexl,
     zip,
     rlang,

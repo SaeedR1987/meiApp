@@ -70,9 +70,12 @@ app_ui <- function(request) {
                    phrshiny::mod_phr_data_quality_ui("data_quality")),
           tabPanel(textOutput("tab_title_reporting", inline = TRUE), value = "reporting",
                    shiny::tagList(
+                     mod_report_actions_ui("reporting"),
                      mod_report_group_ui("report_group"),
-                     phrshiny::mod_phr_goals_groups_ui("goals", config = app_goals_config()),
-                     phrshiny::mod_phr_reporting_ui("reporting")
+                     phrshiny::mod_phr_goals_groups_ui(
+                       "goals", config = app_goals_config(), collapse = FALSE,
+                       extras = list(CBS = mod_report_pop_table_ui("reporting"))
+                     )
                    ))
         )
       )

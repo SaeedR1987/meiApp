@@ -13,7 +13,7 @@ params:
   surv_start: "2025-01-01"
   surv_end: "2025-06-30"
   surv_type: "Exhaustive"         # "Exhaustive" or "Sentinel"
-  pop_table: null                 # path to a denominators file, or null for the inline default
+  pop_table: null                 # data frame or path to a denominators file, or null for the inline default
   prop_u5: 0.20
   prop_male: 0.50
   rate_unit: "per_10000_day"      # "per_10000_day" or "per_1000_year"
@@ -273,11 +273,12 @@ df_pop_default <- tibble::tribble(~zone,  ~period_start, ~period_end, ~pop,
   "Zone B",  as.Date("2025-01-01"),  as.Date("2025-06-30"), 17753)
 
 df_pop <- NULL
-pop_table_path <- params[["pop_table"]]
-if (!is_blank(pop_table_path)) {
-  if (file.exists(pop_table_path)) {
+pop_table_param <- params[["pop_table"]]
+pop_table_path <- if (is.data.frame(pop_table_param)) "(table)" else pop_table_param
+if (is.data.frame(pop_table_param) || !is_blank(pop_table_path)) {
+  if (is.data.frame(pop_table_param) || file.exists(pop_table_path)) {
     df_pop <- tryCatch(
-      rio::import(pop_table_path) %>%
+      (if (is.data.frame(pop_table_param)) pop_table_param else rio::import(pop_table_path)) %>%
         janitor::clean_names() %>%
         dplyr::mutate_at(dplyr::vars(tidyselect::matches("period")), as.Date),
       error = function(e) NULL)

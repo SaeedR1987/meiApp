@@ -76,7 +76,9 @@ cluster site selection, otherwise \code{NULL}.}
 
     \item{\code{.surv_type}}{\code{"Exhaustive"} or \code{"Sentinel"}.}
 
-    \item{\code{.pop_table}}{Path to a denominators file.}
+    \item{\code{.pop_table}}{Population denominators \code{data.frame} with columns
+\code{zone}, \code{period_start}, \code{period_end}, \code{pop} (set with
+\code{set_pop_table()}), or \code{NULL} when none is stored.}
 
     \item{\code{.prop_u5}}{Proportion of the population under 5 years (0-1).}
 
@@ -90,6 +92,7 @@ cluster site selection, otherwise \code{NULL}.}
     \item \href{#method-MortalityReport-initialize}{\code{MortalityReport$new()}}
     \item \href{#method-MortalityReport-sync_datasets}{\code{MortalityReport$sync_datasets()}}
     \item \href{#method-MortalityReport-set_group}{\code{MortalityReport$set_group()}}
+    \item \href{#method-MortalityReport-set_pop_table}{\code{MortalityReport$set_pop_table()}}
     \item \href{#method-MortalityReport-add}{\code{MortalityReport$add()}}
     \item \href{#method-MortalityReport-get_quarto_params}{\code{MortalityReport$get_quarto_params()}}
     \item \href{#method-MortalityReport-clone}{\code{MortalityReport$clone()}}
@@ -171,6 +174,31 @@ the report templates (the \code{group} Quarto param).
       \item{\code{type}}{Survey type the column belongs to, \code{"rhs"} or \code{"cbs"}.}
       \item{\code{column}}{Name of a column of that type's raw household data.
 \code{NULL} or \code{""} clears the selection.}
+    }
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    Invisibly returns \code{self}.
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-MortalityReport-set_pop_table"></a>}}
+\if{latex}{\out{\hypertarget{method-MortalityReport-set_pop_table}{}}}
+\subsection{\code{MortalityReport$set_pop_table()}}{
+  Store the CBS population denominators table (the
+\code{pop_table} Quarto param). Rows with no values are dropped; an empty
+table clears it.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{MortalityReport$set_pop_table(pop_table = NULL)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{pop_table}}{A \code{data.frame} with columns \code{zone}, \code{period_start},
+\code{period_end} and \code{pop}, or \code{NULL} to clear.}
     }
     \if{html}{\out{</div>}}
   }

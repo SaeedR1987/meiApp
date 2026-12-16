@@ -92,6 +92,44 @@ MortalityReport <- R6::R6Class(
       invisible(self)
     },
 
+    #' @description Store the CBS population denominators table (the
+    #'   `pop_table` Quarto param). Rows with no values are dropped; an empty
+    #'   table clears it.
+    #' @param pop_table A `data.frame` with columns `zone`, `period_start`,
+    #'   `period_end` and `pop`, or `NULL` to clear.
+    #' @return Invisibly returns `self`.
+    set_pop_table = function(pop_table = NULL) {
+      cols <- c("zone", "period_start", "period_end", "pop")
+      if (is.null(pop_table)) {
+        private$..pop_table <- NULL
+        return(invisible(self))
+      }
+      if (!is.data.frame(pop_table) || !all(cols %in% names(pop_table))) {
+        phrutils::phr_error(
+          message = "The population table must be a data frame with the required columns.",
+          origin = "MortalityReport$set_pop_table",
+          hint = paste0("Required columns: ", paste(cols, collapse = ", "))
+        )
+      }
+      df <- as.data.frame(pop_table[, cols, drop = FALSE], stringsAsFactors = FALSE)
+      df$zone <- as.character(df$zone)
+      to_date <- function(x) {
+        if (inherits(x, "Date")) return(x)
+        x <- as.character(x)
+        x[!nzchar(trimws(x))] <- NA
+        as.Date(x)
+      }
+      df$period_start <- to_date(df$period_start)
+      df$period_end <- to_date(df$period_end)
+      df$pop <- suppressWarnings(as.numeric(df$pop))
+      empty <- (is.na(df$zone) | !nzchar(trimws(df$zone))) &
+        is.na(df$period_start) & is.na(df$period_end) & is.na(df$pop)
+      df <- df[!empty, , drop = FALSE]
+      rownames(df) <- NULL
+      private$..pop_table <- if (nrow(df)) df else NULL
+      invisible(self)
+    },
+
     #' @description Add an object to the report. Entries of `..datasets` must
     #'   be named after a survey type in `..datasets_registry` and be a
     #'   `MortalityData` object of that type.
@@ -222,8 +260,10 @@ MortalityReport <- R6::R6Class(
     .surv_end = function() private$..protocol_meta("date_data_collection_end"),
     #' @field .surv_type `"Exhaustive"` or `"Sentinel"`.
     .surv_type = function() private$..protocol_meta("surv_type"),
-    #' @field .pop_table Path to a denominators file.
-    .pop_table = function() private$..protocol_meta("pop_table"),
+    #' @field .pop_table Population denominators `data.frame` with columns
+    #'   `zone`, `period_start`, `period_end`, `pop` (set with
+    #'   `set_pop_table()`), or `NULL` when none is stored.
+    .pop_table = function() private$..pop_table,
     #' @field .prop_u5 Proportion of the population under 5 years (0-1).
     .prop_u5 = function() private$..protocol_meta("prop_u5", "numeric"),
     #' @field .prop_male Proportion male (0-1).
@@ -234,6 +274,8 @@ MortalityReport <- R6::R6Class(
     # Selected grouping column: list(type, column) or NULL (see set_group()).
     ..group = NULL,
 
+    # Population denominators (see set_pop_table()) or NULL.
+    ..pop_table = NULL,
     # Column names of the raw household data of the `type` MortalityData.
     ..household_columns = function(type) {
       names(private$..mortality_data(type, "household"))
