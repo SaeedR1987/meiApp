@@ -43,6 +43,42 @@ which case the template uses its own default.
 
     \item{\code{.cbs_migration_data}}{Raw data of the CBS linked migration dataset.}
 
+    \item{\code{.rhs_household_vars}}{Named list (variable role -> column name) from the dataset's \code{..variable_map}, or \code{NULL}.}
+
+    \item{\code{.rhs_roster_vars}}{Named list (variable role -> column name) from the dataset's \code{..variable_map}, or \code{NULL}.}
+
+    \item{\code{.rhs_births_vars}}{Named list (variable role -> column name) from the dataset's \code{..variable_map}, or \code{NULL}.}
+
+    \item{\code{.rhs_deaths_vars}}{Named list (variable role -> column name) from the dataset's \code{..variable_map}, or \code{NULL}.}
+
+    \item{\code{.rhs_migration_vars}}{Named list (variable role -> column name) from the dataset's \code{..variable_map}, or \code{NULL}.}
+
+    \item{\code{.cbs_household_vars}}{Named list (variable role -> column name) from the dataset's \code{..variable_map}, or \code{NULL}.}
+
+    \item{\code{.cbs_births_vars}}{Named list (variable role -> column name) from the dataset's \code{..variable_map}, or \code{NULL}.}
+
+    \item{\code{.cbs_deaths_vars}}{Named list (variable role -> column name) from the dataset's \code{..variable_map}, or \code{NULL}.}
+
+    \item{\code{.cbs_migration_vars}}{Named list (variable role -> column name) from the dataset's \code{..variable_map}, or \code{NULL}.}
+
+    \item{\code{.rhs_household_vals}}{Named list (variable role -> list(value key -> dataset value(s))) from the dataset's \code{..value_map}, or \code{NULL}.}
+
+    \item{\code{.rhs_roster_vals}}{Named list (variable role -> list(value key -> dataset value(s))) from the dataset's \code{..value_map}, or \code{NULL}.}
+
+    \item{\code{.rhs_births_vals}}{Named list (variable role -> list(value key -> dataset value(s))) from the dataset's \code{..value_map}, or \code{NULL}.}
+
+    \item{\code{.rhs_deaths_vals}}{Named list (variable role -> list(value key -> dataset value(s))) from the dataset's \code{..value_map}, or \code{NULL}.}
+
+    \item{\code{.rhs_migration_vals}}{Named list (variable role -> list(value key -> dataset value(s))) from the dataset's \code{..value_map}, or \code{NULL}.}
+
+    \item{\code{.cbs_household_vals}}{Named list (variable role -> list(value key -> dataset value(s))) from the dataset's \code{..value_map}, or \code{NULL}.}
+
+    \item{\code{.cbs_births_vals}}{Named list (variable role -> list(value key -> dataset value(s))) from the dataset's \code{..value_map}, or \code{NULL}.}
+
+    \item{\code{.cbs_deaths_vals}}{Named list (variable role -> list(value key -> dataset value(s))) from the dataset's \code{..value_map}, or \code{NULL}.}
+
+    \item{\code{.cbs_migration_vals}}{Named list (variable role -> list(value key -> dataset value(s))) from the dataset's \code{..value_map}, or \code{NULL}.}
+
     \item{\code{.group}}{Name of the household-level column used to group results
 (set with \code{set_group()}), or \code{NULL} when none is selected.}
 

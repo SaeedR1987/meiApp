@@ -172,6 +172,24 @@ MortalityReport <- R6::R6Class(
           cbs_births_data = private$..sanitize_quarto_df(self$.cbs_births_data),
           cbs_deaths_data = private$..sanitize_quarto_df(self$.cbs_deaths_data),
           cbs_migration_data = private$..sanitize_quarto_df(self$.cbs_migration_data),
+          rhs_household_vars = self$.rhs_household_vars,
+          rhs_household_vals = self$.rhs_household_vals,
+          rhs_roster_vars = self$.rhs_roster_vars,
+          rhs_roster_vals = self$.rhs_roster_vals,
+          rhs_births_vars = self$.rhs_births_vars,
+          rhs_births_vals = self$.rhs_births_vals,
+          rhs_deaths_vars = self$.rhs_deaths_vars,
+          rhs_deaths_vals = self$.rhs_deaths_vals,
+          rhs_migration_vars = self$.rhs_migration_vars,
+          rhs_migration_vals = self$.rhs_migration_vals,
+          cbs_household_vars = self$.cbs_household_vars,
+          cbs_household_vals = self$.cbs_household_vals,
+          cbs_births_vars = self$.cbs_births_vars,
+          cbs_births_vals = self$.cbs_births_vals,
+          cbs_deaths_vars = self$.cbs_deaths_vars,
+          cbs_deaths_vals = self$.cbs_deaths_vals,
+          cbs_migration_vars = self$.cbs_migration_vars,
+          cbs_migration_vals = self$.cbs_migration_vals,
           recall_start = self$.recall_start,
           recall_end = self$.recall_end,
           design = self$.design,
@@ -217,6 +235,42 @@ MortalityReport <- R6::R6Class(
     .cbs_deaths_data = function() private$..mortality_data("cbs", "deaths"),
     #' @field .cbs_migration_data Raw data of the CBS linked migration dataset.
     .cbs_migration_data = function() private$..mortality_data("cbs", "migration"),
+    #' @field .rhs_household_vars Named list (variable role -> column name) from the dataset's `..variable_map`, or `NULL`.
+    .rhs_household_vars = function() private$..mortality_map("rhs", "household", "variable"),
+    #' @field .rhs_roster_vars Named list (variable role -> column name) from the dataset's `..variable_map`, or `NULL`.
+    .rhs_roster_vars = function() private$..mortality_map("rhs", "roster", "variable"),
+    #' @field .rhs_births_vars Named list (variable role -> column name) from the dataset's `..variable_map`, or `NULL`.
+    .rhs_births_vars = function() private$..mortality_map("rhs", "women", "variable"),
+    #' @field .rhs_deaths_vars Named list (variable role -> column name) from the dataset's `..variable_map`, or `NULL`.
+    .rhs_deaths_vars = function() private$..mortality_map("rhs", "deaths", "variable"),
+    #' @field .rhs_migration_vars Named list (variable role -> column name) from the dataset's `..variable_map`, or `NULL`.
+    .rhs_migration_vars = function() private$..mortality_map("rhs", "migration", "variable"),
+    #' @field .cbs_household_vars Named list (variable role -> column name) from the dataset's `..variable_map`, or `NULL`.
+    .cbs_household_vars = function() private$..mortality_map("cbs", "household", "variable"),
+    #' @field .cbs_births_vars Named list (variable role -> column name) from the dataset's `..variable_map`, or `NULL`.
+    .cbs_births_vars = function() private$..mortality_map("cbs", "women", "variable"),
+    #' @field .cbs_deaths_vars Named list (variable role -> column name) from the dataset's `..variable_map`, or `NULL`.
+    .cbs_deaths_vars = function() private$..mortality_map("cbs", "deaths", "variable"),
+    #' @field .cbs_migration_vars Named list (variable role -> column name) from the dataset's `..variable_map`, or `NULL`.
+    .cbs_migration_vars = function() private$..mortality_map("cbs", "migration", "variable"),
+    #' @field .rhs_household_vals Named list (variable role -> list(value key -> dataset value(s))) from the dataset's `..value_map`, or `NULL`.
+    .rhs_household_vals = function() private$..mortality_map("rhs", "household", "value"),
+    #' @field .rhs_roster_vals Named list (variable role -> list(value key -> dataset value(s))) from the dataset's `..value_map`, or `NULL`.
+    .rhs_roster_vals = function() private$..mortality_map("rhs", "roster", "value"),
+    #' @field .rhs_births_vals Named list (variable role -> list(value key -> dataset value(s))) from the dataset's `..value_map`, or `NULL`.
+    .rhs_births_vals = function() private$..mortality_map("rhs", "women", "value"),
+    #' @field .rhs_deaths_vals Named list (variable role -> list(value key -> dataset value(s))) from the dataset's `..value_map`, or `NULL`.
+    .rhs_deaths_vals = function() private$..mortality_map("rhs", "deaths", "value"),
+    #' @field .rhs_migration_vals Named list (variable role -> list(value key -> dataset value(s))) from the dataset's `..value_map`, or `NULL`.
+    .rhs_migration_vals = function() private$..mortality_map("rhs", "migration", "value"),
+    #' @field .cbs_household_vals Named list (variable role -> list(value key -> dataset value(s))) from the dataset's `..value_map`, or `NULL`.
+    .cbs_household_vals = function() private$..mortality_map("cbs", "household", "value"),
+    #' @field .cbs_births_vals Named list (variable role -> list(value key -> dataset value(s))) from the dataset's `..value_map`, or `NULL`.
+    .cbs_births_vals = function() private$..mortality_map("cbs", "women", "value"),
+    #' @field .cbs_deaths_vals Named list (variable role -> list(value key -> dataset value(s))) from the dataset's `..value_map`, or `NULL`.
+    .cbs_deaths_vals = function() private$..mortality_map("cbs", "deaths", "value"),
+    #' @field .cbs_migration_vals Named list (variable role -> list(value key -> dataset value(s))) from the dataset's `..value_map`, or `NULL`.
+    .cbs_migration_vals = function() private$..mortality_map("cbs", "migration", "value"),
     #' @field .group Name of the household-level column used to group results
     #'   (set with `set_group()`), or `NULL` when none is selected.
     .group = function() {
@@ -304,10 +358,10 @@ MortalityReport <- R6::R6Class(
       list(rhs = "MortalityData", cbs = "MortalityData")
     },
 
-    # Raw data frame of the `type` ("rhs"/"cbs") MortalityData in `..datasets`
-    # (`kind` = "household") or of one of its linked datasets ("roster",
-    # "women", "deaths", "migration"); NULL when not available.
-    ..mortality_data = function(type, kind) {
+    # The `type` ("rhs"/"cbs") MortalityData in `..datasets` (`kind` =
+    # "household") or one of its linked datasets ("roster", "women",
+    # "deaths", "migration"); NULL when not available.
+    ..mortality_object = function(type, kind) {
       parent <- private$..datasets[[type]]
       if (!inherits(parent, "MortalityData")) return(NULL)
       obj <- if (identical(kind, "household")) {
@@ -316,9 +370,28 @@ MortalityReport <- R6::R6Class(
         links <- tryCatch(parent$get(field = "..linked_objects"), error = function(e) NULL)
         links[[kind]]$object
       }
-      if (!inherits(obj, "Data")) return(NULL)
+      if (inherits(obj, "Data")) obj else NULL
+    },
+
+    # Raw data frame of that dataset; NULL when not available.
+    ..mortality_data = function(type, kind) {
+      obj <- private$..mortality_object(type, kind)
+      if (is.null(obj)) return(NULL)
       df <- tryCatch(obj$get_data(stage = "raw"), error = function(e) NULL)
       if (is.data.frame(df)) df else NULL
+    },
+
+    # The dataset's `..variable_map` (`which` = "variable") or `..value_map`
+    # (`which` = "value") as a list; NULL when empty or not available.
+    ..mortality_map = function(type, kind, which = c("variable", "value")) {
+      which <- match.arg(which)
+      obj <- private$..mortality_object(type, kind)
+      if (is.null(obj)) return(NULL)
+      map <- tryCatch(
+        obj$get(field = paste0("..", which, "_map")),
+        error = function(e) NULL
+      )
+      if (is.list(map) && length(map)) map else NULL
     },
 
     # Non-empty scalar from the protocol's metadata, or NULL. `as` converts it:

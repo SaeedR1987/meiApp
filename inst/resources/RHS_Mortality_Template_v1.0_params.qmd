@@ -11,6 +11,16 @@ params:
   rhs_births_data: ""             # births data (df_preg)
   rhs_deaths_data: ""             # deaths data (df_death)
   rhs_migration_data: ""          # migration data (df_mig)
+  rhs_household_vars: ""          # list, role -> column name in the household data (Data ..variable_map)
+  rhs_household_vals: ""          # list, role -> value key -> raw value(s) (Data ..value_map)
+  rhs_roster_vars: ""             # same, for the roster data
+  rhs_roster_vals: ""
+  rhs_births_vars: ""             # same, for the births data
+  rhs_births_vals: ""
+  rhs_deaths_vars: ""             # same, for the deaths data
+  rhs_deaths_vals: ""
+  rhs_migration_vars: ""          # same, for the migration data
+  rhs_migration_vals: ""
   recall_start: "2024-12-01"
   recall_end: "2025-06-30"
   design: "cluster"               # "cluster" or "simple"
@@ -56,6 +66,12 @@ lists what was supplied and any fallbacks used.
   rhs_births_data     data   births data (df_preg), same form
   rhs_deaths_data     data   deaths data (df_death), same form
   rhs_migration_data  data   migration data (df_mig), same form
+  rhs_<dataset>_vars  list  variable names: role -> column name in that dataset
+                       (the Data object's ..variable_map), supplied by the app
+  rhs_<dataset>_vals  list  value names: role -> value key -> raw value(s)
+                       (the Data object's ..value_map), supplied by the app.
+                       Where a role is not supplied the template falls back to
+                       the column name / value it used before.
   recall_start  date   YYYY-MM-DD, start of the recall period
   recall_end    date   YYYY-MM-DD, end of data collection
   design        text   "cluster" (weights = hh_target/achieved, ids = cluster)
@@ -109,6 +125,23 @@ p_load(here, magrittr, arsenal, gtsummary, rio, data.table, linelist, Hmisc,
 
 #set_here(path=".", verbose = T)
 
+```
+
+```{r}
+#| label: export-params
+#| include: false
+
+## troubleshooting: write every param actually passed to this render to a CSV
+## (params_summary.csv, next to the rendered qmd)
+params_df <- data.frame(
+  param = names(params),
+  class = vapply(params, function(x) class(x)[1], character(1)),
+  value = vapply(params, function(x) {
+    if (is.null(x)) return("NULL")
+    paste(utils::capture.output(dput(x)), collapse = " ")
+  }, character(1)),
+  stringsAsFactors = FALSE, row.names = NULL)
+utils::write.csv(params_df, "params_summary.csv", row.names = FALSE)
 ```
 
 ```{r}
@@ -184,20 +217,50 @@ recall_params_ok <- function() {
   ok
 }
 
-## Datasets are passed in by the app (data frames, or paths to .rds files).
-## Returns NULL when absent unless `required`, in which case the render stops.
-read_param_data <- function(name, required = TRUE) {
-  v <- tryCatch(params[[name]], error = function(e) NULL)
-  if (is.data.frame(v)) return(v)
-  if (is.character(v) && length(v) == 1 && nzchar(v) && file.exists(v)) {
-    return(readRDS(v))
-  }
-  if (required) {
-    stop("Dataset param '", name, "' was not supplied. Import it in the ",
-         "app before generating this report.", call. = FALSE)
-  }
-  NULL
+## Variable and value names come from the Data objects' variable/value maps,
+## passed as the `rhs_<dataset>_vars` / `rhs_<dataset>_vals` list params.
+## Any role missing from the maps falls back to the default given here.
+map_param <- function(ds, kind) {
+  v <- tryCatch(params[[paste0("rhs_", ds, "_", kind)]], error = function(e) NULL)
+  if (is.list(v) && length(v)) v else list()
 }
+
+## cleaned column name mapped to `role` (matches janitor::clean_names())
+vcol <- function(ds, role, default) {
+  v <- map_param(ds, "vars")[[role]]
+  if (is_blank(v)) default else janitor::make_clean_names(as.character(v[[1]]))
+}
+
+## raw value(s) mapped to `key` of `role`
+vval <- function(ds, role, key, default) {
+  v <- map_param(ds, "vals")[[role]][[key]]
+  if (is_blank(v)) default else as.character(unlist(v))
+}
+
+## Rename mapped columns to the names used in this template.
+## `spec`: internal name = c(role, default column name)
+rename_roles <- function(df, ds, spec) {
+  for (nm in names(spec)) {
+    from <- vcol(ds, spec[[nm]][1], spec[[nm]][2])
+    if (from != nm && from %in% names(df) && !nm %in% names(df)) {
+      names(df)[names(df) == from] <- nm
+    }
+  }
+  df
+}
+
+## Recode raw values to the labels used in this template.
+## `keys`: label = value key in the map; `defaults`: label = fallback raw value
+recode_roles <- function(x, ds, role, keys, defaults) {
+  out <- rep(NA_character_, length(x))
+  for (lab in names(keys)) {
+    hit <- is.na(out) & as.character(x) %in% vval(ds, role, keys[[lab]], defaults[[lab]])
+    out[hit] <- lab
+  }
+  factor(out, levels = names(keys))
+}
+sex_keys <- c(Male = "male", Female = "female")
+sex_defaults <- c(Male = "Male", Female = "Female")
 
 ## Rate units, survey design and recall period are read straight from `params`
 ## in the chunks that use them (see the guard at the start of each chunk):
@@ -223,6 +286,15 @@ for (nm in c("location", "author", "recall_start", "recall_end", "design",
   cat(sprintf("  %-22s: %s\n", nm,
               if (is_blank(v)) "(not set)" else paste(format(v), collapse = ", ")))
 }
+cat("Variable/value maps supplied\n")
+for (ds in c("household", "roster", "births", "deaths", "migration")) {
+  cat(sprintf("  %-10s: %d variable role(s), %d value role(s)\n", ds,
+              length(map_param(ds, "vars")), length(map_param(ds, "vals"))))
+  if (!length(map_param(ds, "vars"))) {
+    note_param(paste0("no variable map supplied for the ", ds,
+                      " data; default column names are used"))
+  }
+}
 if (length(param_notes)) {
   cat("Fallbacks used:\n", paste0("  - ", param_notes, collapse = "\n"), "\n")
 }
@@ -245,14 +317,35 @@ if (use_cluster && !param_ok("hh_target", "number", min = 1)) {
   use_cluster <- FALSE
 }
 
+
+
 ## FIX: the survey sheet is read once; df_all and df_hh both derive from it
 ## (v1.0 imported and cleaned the same sheet twice).
-df_raw <- read_param_data("rhs_household_data") %>%
+tbl <- params$rhs_household_data
+if (is.list(tbl) && !is.data.frame(tbl)) {
+  tbl <- as.data.frame(tbl, stringsAsFactors = FALSE, check.names = FALSE)
+}
+if (!is.data.frame(tbl)) {
+  stop("Dataset param 'rhs_household_data' was not supplied. Import it in the app before generating this report.", call. = FALSE)
+}
+df_raw <- tbl %>%
   janitor::clean_names() %>%
   janitor::remove_empty() %>%
   ## households are visited individually so true duplicates are unlikely;
   ## distinct() protects against double manual entry
-  dplyr::distinct()
+  dplyr::distinct() %>%
+  ## mapped column names -> the names used below
+  rename_roles("household", list(
+    uuid = c("uuid", "uuid"), today = c("date_survey", "today"),
+    zone = c("admin3", "zone"), cluster = c("cluster_id", "cluster"),
+    hh_nb = c("hh_id", "hh_nb"), hh_eligib = c("hh_eligib", "hh_eligib"),
+    hh_move = c("hh_move", "hh_move"), hh_move_reas = c("hh_move_reas", "hh_move_reas"),
+    ppl_nb = c("ppl_nb", "ppl_nb"), preg_nb = c("preg_nb", "preg_nb"),
+    death_nb = c("death_nb", "death_nb"), mig_nb = c("mig_nb", "mig_nb")))
+
+## household eligibility labels, from the value map
+elig_keys <- c(Present = "1", Absent = "2", Refused = "3")
+elig_defaults <- c(Present = "1", Absent = "2", Refused = "3")
 
 ## Grouping variable: the household column chosen through the `group` param,
 ## or a single "All" group when none is chosen / the column is not found.
@@ -271,15 +364,13 @@ has_group <- dplyr::n_distinct(df_raw$group) > 1
 ## All households, including absences and refusals -> non-response analysis
 df_all <- df_raw %>%
   dplyr::mutate(uid = paste0(cluster, "_", hh_nb),
-         hh_eligib = factor(dplyr::case_when(hh_eligib == 1 ~ "Present",
-                                      hh_eligib == 2 ~ "Absent",
-                                      hh_eligib == 3 ~ "Refused"),
-                            levels = c("Present", "Absent", "Refused")))
+         hh_eligib = recode_roles(hh_eligib, "household", "hh_eligib",
+                                  elig_keys, elig_defaults))
 
 ## Consenting households only -> denominator for all analyses
 df_hh <- df_raw %>%
   #select(-uuid, -submission_time, -version) %>%   # Kobo metadata if present
-  dplyr::filter(hh_eligib == 1) %>%
+  dplyr::filter(as.character(hh_eligib) %in% vval("household", "hh_eligib", "1", "1")) %>%
   dplyr::rename(nb_ppl = ppl_nb,
          nb_preg = preg_nb,
          nb_death = death_nb,
@@ -300,13 +391,13 @@ df_hh <- df_raw %>%
     uid = paste0(cluster, "_", hh_nb),
     ## standardize text: trim spaces, consistent case
     dplyr::across(tidyselect::where(is.character), stringr::str_squish),
-    hh_eligib = factor(dplyr::case_when(hh_eligib == 1 ~ "Present",
-                                 hh_eligib == 2 ~ "Absent",
-                                 hh_eligib == 3 ~ "Refused"),
-                       levels = c("Present", "Absent", "Refused")),
+    hh_eligib = recode_roles(hh_eligib, "household", "hh_eligib",
+                             elig_keys, elig_defaults),
     ## displacement flags from the household-move questions
-    displaced_hh = dplyr::case_when(hh_move == 1 &
-                             hh_move_reas == "Displaced" ~ 1, TRUE ~ 0))
+    displaced_hh = dplyr::case_when(
+      as.character(hh_move) %in% vval("household", "hh_move", "yes", "1") &
+        hh_move_reas %in% vval("household", "hh_move_reas", "displaced", "Displaced") ~ 1,
+      TRUE ~ 0))
 
 writexl::write_xlsx(df_hh, "test_hh.xlsx")
 
@@ -321,19 +412,30 @@ writexl::write_xlsx(df_hh, "test_hh.xlsx")
 #| include: false
 
 ## Household composition roster (people present at interview)
-df_dem <- read_param_data("rhs_roster_data") %>%
+tbl <- params$rhs_roster_data
+if (is.list(tbl) && !is.data.frame(tbl)) {
+  tbl <- as.data.frame(tbl, stringsAsFactors = FALSE, check.names = FALSE)
+}
+if (!is.data.frame(tbl)) {
+  stop("Dataset param 'rhs_roster_data' was not supplied. Import it in the app before generating this report.", call. = FALSE)
+}
+df_dem <- tbl %>%
   janitor::clean_names() %>%
   janitor::remove_empty() %>%
   dplyr::distinct() %>%
   #select(-parent_table_name, -submission_uuid, -submission_submission_time,
   #   -submission_status, -submission_submitted_by, -submission_version) %>%
   dplyr::rename(id = submission_id) %>%   # [EDIT] linking column in paper-entry data
+  rename_roles("roster", list(
+    submission_uuid = c("hh_uuid", "submission_uuid"),
+    age_y = c("age_years", "age_y"), age_m = c("age_months", "age_m"),
+    sex = c("sex", "sex"))) %>%
   dplyr::mutate(present = 1,
          died = 0,
          ## 999 = don't know -> NA
          age_y = dplyr::na_if(age_y, 999),
          age_m = dplyr::na_if(age_m, 999),
-         sex = factor(dplyr::na_if(sex, "ND"), levels = c("Male", "Female")),
+         sex = recode_roles(sex, "roster", "sex", sex_keys, sex_defaults),
          ## age in years as decimal; <5s recorded in months
          age = round(dplyr::case_when(age_y == 0 ~ age_m/12,
                                TRUE ~ age_y), digits = 2),
@@ -370,18 +472,28 @@ writexl::write_xlsx(df_dem, "test_demographics.xlsx")
 ## FIX: made consistent with the death and migration chunks. v1.0 did not
 ## rename the linking id, referred to a `zone` column the household data does
 ## not have, and carried no household variables.
-df_preg <- read_param_data("rhs_births_data") %>%
+tbl <- params$rhs_births_data
+if (is.list(tbl) && !is.data.frame(tbl)) {
+  tbl <- as.data.frame(tbl, stringsAsFactors = FALSE, check.names = FALSE)
+}
+if (!is.data.frame(tbl)) {
+  stop("Dataset param 'rhs_births_data' was not supplied. Import it in the app before generating this report.", call. = FALSE)
+}
+df_preg <- tbl %>%
   janitor::clean_names() %>%
   janitor::remove_empty() %>%
   dplyr::distinct() %>%
-  dplyr::rename(id = submission_id,
-         sex = birth_sex) %>%
+  dplyr::rename(id = submission_id) %>%
+  rename_roles("births", list(
+    submission_uuid = c("hh_uuid", "submission_uuid"),
+    sex = c("birth_sex", "birth_sex"), preg_date = c("preg_date", "preg_date"),
+    preg_stat = c("preg_stat", "preg_stat"), birth_place = c("birth_place", "birth_place"))) %>%
   ## keep completed live births only
   dplyr::mutate(dplyr::across(tidyselect::matches("date"), ~as.Date(lubridate::parse_date_time(.x, 
          orders = c("dmy", "ymd", "mdy", "dmy HM", "ymd HM"), 
          quiet = TRUE))),
     dplyr::across(tidyselect::where(is.character), stringr::str_squish),
-    sex = factor(dplyr::na_if(sex, "ND"), levels = c("Male", "Female")),
+    sex = recode_roles(sex, "births", "birth_sex", sex_keys, sex_defaults),
     ## [EDIT] delete if place of birth was not collected
     birth_place = factor(birth_place),
     month = lubridate::floor_date(preg_date, "month"),
@@ -396,7 +508,8 @@ df_preg <- read_param_data("rhs_births_data") %>%
     svyw_hh = df_hh$svyw_hh[match(submission_uuid, df_hh$uuid)])
 
 ## FIX: filter() had no data argument
-df_birth <- df_preg %>% dplyr::filter(preg_stat == "Birth")
+df_birth <- df_preg %>%
+  dplyr::filter(preg_stat %in% vval("births", "preg_stat", "birth", "Birth"))
 
 ## The population-dataframe chunk selects a `birth` column from df_birth; add
 ## it if the form export does not already have one.
@@ -411,12 +524,25 @@ writexl::write_xlsx(df_birth, "test_births.xlsx")
 #| label: import-death
 #| include: false
 
-df_death <- read_param_data("rhs_deaths_data") %>%
+tbl <- params$rhs_deaths_data
+if (is.list(tbl) && !is.data.frame(tbl)) {
+  tbl <- as.data.frame(tbl, stringsAsFactors = FALSE, check.names = FALSE)
+}
+if (!is.data.frame(tbl)) {
+  stop("Dataset param 'rhs_deaths_data' was not supplied. Import it in the app before generating this report.", call. = FALSE)
+}
+df_death <- tbl %>%
   janitor::clean_names() %>%
   janitor::remove_empty() %>%
   dplyr::distinct() %>%
-  dplyr::rename(id = submission_id,
-         sex = death_sex) %>%
+  dplyr::rename(id = submission_id) %>%
+  rename_roles("deaths", list(
+    submission_uuid = c("hh_uuid", "submission_uuid"),
+    sex = c("sex", "death_sex"),
+    death_age_y = c("age_years", "death_age_y"), death_age_m = c("age_months", "death_age_m"),
+    death_date = c("date_death_final", "death_date"), death_cause = c("cause_death", "death_cause"),
+    death_place = c("location_death", "death_place"),
+    death_care = c("died_healthcare_yn", "death_care"))) %>%
   dplyr::mutate(dplyr::across(tidyselect::matches("date"), ~as.Date(lubridate::parse_date_time(.x, 
          orders = c("dmy", "ymd", "mdy", "dmy HM", "ymd HM"), 
          quiet = TRUE))),
@@ -424,7 +550,7 @@ df_death <- read_param_data("rhs_deaths_data") %>%
          present = 0,
          death_age_y = dplyr::na_if(death_age_y, 999),
          death_age_m = dplyr::na_if(death_age_m, 999),
-         sex = factor(dplyr::na_if(sex, "ND"), levels = c("Male", "Female")),
+         sex = recode_roles(sex, "deaths", "sex", sex_keys, sex_defaults),
          death_age = round(dplyr::case_when(death_age_y == 0 ~ death_age_m/12,
                                      TRUE ~ death_age_y), digits = 2),
          death_age_grp = cut(death_age,
@@ -435,7 +561,9 @@ df_death <- read_param_data("rhs_deaths_data") %>%
          ## [EDIT] delete the next 2 lines if place of death and
          ## care-seeking were not collected
          death_place = factor(death_place),
-         death_care = factor(death_care, levels = c("Yes", "No")),
+         death_care = recode_roles(death_care, "deaths", "died_healthcare_yn",
+                                   c(Yes = "yes", No = "no"),
+                                   c(Yes = "Yes", No = "No")),
          date = df_hh$today[match(submission_uuid, df_hh$uuid)],
          group = df_hh$zone[match(submission_uuid, df_hh$uuid)],
          cluster = df_hh$cluster[match(submission_uuid, df_hh$uuid)],
@@ -454,33 +582,49 @@ writexl::write_xlsx(df_death, "test_deaths.xlsx")
 #| include: false
 
 ## One migration sheet with mig_type = Arrival / Departure / Both
-df_mig <- read_param_data("rhs_migration_data") %>%
+tbl <- params$rhs_migration_data
+if (is.list(tbl) && !is.data.frame(tbl)) {
+  tbl <- as.data.frame(tbl, stringsAsFactors = FALSE, check.names = FALSE)
+}
+if (!is.data.frame(tbl)) {
+  stop("Dataset param 'rhs_migration_data' was not supplied. Import it in the app before generating this report.", call. = FALSE)
+}
+df_mig <- tbl %>%
   janitor::clean_names() %>%
   janitor::remove_empty() %>%
   dplyr::distinct() %>%
-  dplyr::rename(id = submission_id,
-         sex = mig_sex,
-         age_y = mig_age_y,
-         age_m = mig_age_m) %>%
+  dplyr::rename(id = submission_id) %>%
+  rename_roles("migration", list(
+    submission_uuid = c("hh_uuid", "submission_uuid"),
+    sex = c("sex", "mig_sex"),
+    age_y = c("age_years", "mig_age_y"), age_m = c("age_months", "mig_age_m"),
+    mig_type = c("mig_type", "mig_type"),
+    arrive_date = c("arrive_date", "arrive_date"), arrive_reas = c("arrive_reas", "arrive_reas"),
+    depart_date = c("depart_date", "depart_date"), depart_reas = c("depart_reas", "depart_reas"))) %>%
   dplyr::mutate(dplyr::across(tidyselect::matches("date"), ~as.Date(lubridate::parse_date_time(.x, 
           orders = c("dmy", "ymd", "mdy", "dmy HM", "ymd HM"), 
           quiet = TRUE))),
          age_y = dplyr::na_if(age_y, 999),
          age_m = dplyr::na_if(age_m, 999),
-         sex = factor(dplyr::na_if(sex, "ND"), levels = c("Male", "Female")),
+         sex = recode_roles(sex, "migration", "sex", sex_keys, sex_defaults),
          age = round(dplyr::case_when(age_y == 0 ~ age_m/12,
                                TRUE ~ age_y), digits = 2),
          age_group2 = cut(age,
                     breaks = c(-1, 4.99, 9, 14.99, 49, 64, 117),
                     labels = c("0-4","5-9","10-14","15-49","50-64","65+")),
-         arrive = dplyr::case_when(mig_type %in% c("Arrival", "Both") ~ 1,
+         arrive = dplyr::case_when(
+           mig_type %in% c(vval("migration", "mig_type", "arrival", "Arrival"),
+                           vval("migration", "mig_type", "both", "Both")) ~ 1,
                             TRUE ~ 0),
-         depart = dplyr::case_when(mig_type %in% c("Departure", "Both") ~ 1,
+         depart = dplyr::case_when(
+           mig_type %in% c(vval("migration", "mig_type", "departure", "Departure"),
+                           vval("migration", "mig_type", "both", "Both")) ~ 1,
                             TRUE ~ 0),
          ## persons missing/unaccounted for: vital status unknown
          ## (kidnapping, disappearance, detention, arrest)
          missing_pp = dplyr::case_when(
-           depart_reas %in% c("Kidnapping/Disappearance") ~ 1, TRUE ~ 0),
+           depart_reas %in% vval("migration", "depart_reas", "kidnap_disappear",
+                                 "Kidnapping/Disappearance") ~ 1, TRUE ~ 0),
          date = df_hh$today[match(submission_uuid, df_hh$uuid)],
          group = df_hh$zone[match(submission_uuid, df_hh$uuid)],
          cluster = df_hh$cluster[match(submission_uuid, df_hh$uuid)],
@@ -1326,7 +1470,8 @@ df_mig %>%
   dplyr::summarise(nb_arrive = sum(arrive),
             nb_depart = sum(depart),
             nb_displaced = sum(dplyr::case_when(
-              arrive_reas == "Displaced" | depart_reas == "Displaced" ~ 1,
+              arrive_reas %in% vval("migration", "arrive_reas", "displaced", "Displaced") |
+                depart_reas %in% vval("migration", "depart_reas", "displaced", "Displaced") ~ 1,
               TRUE ~ 0)),
             nb_missing = sum(missing_pp)) %>%
   gt::gt() %>%

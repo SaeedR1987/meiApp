@@ -10,6 +10,14 @@ params:
   cbs_births_data: ""             # births data (df_preg)
   cbs_deaths_data: ""             # deaths data (df_death)
   cbs_migration_data: ""          # migration data (df_mig)
+  cbs_household_vars: ""          # list, role -> column name in the household data (Data ..variable_map)
+  cbs_household_vals: ""          # list, role -> value key -> raw value(s) (Data ..value_map)
+  cbs_births_vars: ""             # same, for the births data
+  cbs_births_vals: ""
+  cbs_deaths_vars: ""             # same, for the deaths data
+  cbs_deaths_vals: ""
+  cbs_migration_vars: ""          # same, for the migration data
+  cbs_migration_vals: ""
   surv_start: "2025-01-01"
   surv_end: "2025-06-30"
   surv_type: "Exhaustive"         # "Exhaustive" or "Sentinel"
@@ -51,6 +59,12 @@ invalid param falls back to its default and the render carries on; the
   cbs_births_data     data   births data (df_preg), same form
   cbs_deaths_data     data   deaths data (df_death), same form
   cbs_migration_data  data   migration data (df_mig), same form
+  cbs_<dataset>_vars  list  variable names: role -> column name in that dataset
+                       (the Data object's ..variable_map), supplied by the app
+  cbs_<dataset>_vals  list  value names: role -> value key -> raw value(s)
+                       (the Data object's ..value_map), supplied by the app.
+                       Where a role is not supplied the template falls back to
+                       the column name / value it used before.
   surv_start    date   YYYY-MM-DD, start of the surveillance period
   surv_end      date   YYYY-MM-DD, end of the surveillance period
   surv_type     text   "Exhaustive" or "Sentinel" (selects the CI method)
@@ -98,6 +112,23 @@ p_load(here, magrittr, arsenal, gtsummary, rio, data.table, linelist, Hmisc,
 
 #set_here(path=".", verbose = T)
 
+```
+
+```{r}
+#| label: export-params
+#| include: false
+
+## troubleshooting: write every param actually passed to this render to a CSV
+## (params_summary.csv, next to the rendered qmd)
+params_df <- data.frame(
+  param = names(params),
+  class = vapply(params, function(x) class(x)[1], character(1)),
+  value = vapply(params, function(x) {
+    if (is.null(x)) return("NULL")
+    paste(utils::capture.output(dput(x)), collapse = " ")
+  }, character(1)),
+  stringsAsFactors = FALSE, row.names = NULL)
+utils::write.csv(params_df, "params_summary.csv", row.names = FALSE)
 ```
 
 ```{r}
@@ -207,23 +238,63 @@ get_num <- function(name, min = -Inf, max = Inf) {
 report_location <- get_text("location")
 report_author   <- get_text("author")
 
-## Datasets are passed in by the app (data frames, or paths to .rds files).
-## Stops the render with a clear message when a required one is missing.
-read_param_data <- function(name, required = TRUE) {
-  v <- tryCatch(params[[name]], error = function(e) NULL)
-  if (is.data.frame(v)) return(v)
-  if (is.character(v) && length(v) == 1 && nzchar(v) && file.exists(v)) {
-    return(readRDS(v))
-  }
-  if (required) {
-    stop("Dataset param '", name, "' was not supplied. Import it in the ",
-         "app before generating this report.", call. = FALSE)
-  }
-  NULL
+## Variable and value names come from the Data objects' variable/value maps,
+## passed as the `cbs_<dataset>_vars` / `cbs_<dataset>_vals` list params.
+## Any role missing from the maps falls back to the default given here.
+map_param <- function(ds, kind) {
+  v <- tryCatch(params[[paste0("cbs_", ds, "_", kind)]], error = function(e) NULL)
+  if (is.list(v) && length(v)) v else list()
 }
 
+## cleaned column name mapped to `role` (matches janitor::clean_names())
+vcol <- function(ds, role, default) {
+  v <- map_param(ds, "vars")[[role]]
+  if (is_blank(v)) default else janitor::make_clean_names(as.character(v[[1]]))
+}
+
+## raw value(s) mapped to `key` of `role`
+vval <- function(ds, role, key, default) {
+  v <- map_param(ds, "vals")[[role]][[key]]
+  if (is_blank(v)) default else as.character(unlist(v))
+}
+
+## Rename mapped columns to the names used in this template.
+## `spec`: internal name = c(role, default column name)
+rename_roles <- function(df, ds, spec) {
+  for (nm in names(spec)) {
+    from <- vcol(ds, spec[[nm]][1], spec[[nm]][2])
+    if (from != nm && from %in% names(df) && !nm %in% names(df)) {
+      names(df)[names(df) == from] <- nm
+    }
+  }
+  df
+}
+
+## Recode raw values to the labels used in this template.
+## `keys`: label = value key in the map; `defaults`: label = fallback raw value
+recode_roles <- function(x, ds, role, keys, defaults) {
+  out <- rep(NA_character_, length(x))
+  for (lab in names(keys)) {
+    hit <- is.na(out) & as.character(x) %in% vval(ds, role, keys[[lab]], defaults[[lab]])
+    out[hit] <- lab
+  }
+  factor(out, levels = names(keys))
+}
+sex_keys <- c(Male = "male", Female = "female")
+sex_defaults <- c(Male = "Male", Female = "Female")
+
 ## Household data (loaded for reference; the CBS analysis does not use it yet)
-df_raw <- read_param_data("cbs_household_data", required = FALSE)
+tbl <- params$cbs_household_data
+if (is.list(tbl) && !is.data.frame(tbl)) {
+  tbl <- as.data.frame(tbl, stringsAsFactors = FALSE, check.names = FALSE)
+}
+if (!is.data.frame(tbl)) tbl <- NULL
+df_raw <- tbl
+if (!is.null(df_raw)) {
+  df_raw <- df_raw %>%
+    janitor::clean_names() %>%
+    rename_roles("household", list(zone = c("admin3", "zone")))
+}
 
 ## Optional grouping column of the household data (`group` param). Column names
 ## are cleaned like the data itself; unset or missing -> a single "All" group.
@@ -334,6 +405,14 @@ cat("  pop_table  :", if (is_blank(pop_table_path)) "(inline default)" else
 cat("  prop_u5    :", prop_u5, " prop_male:", prop_male, "\n")
 cat("  rate_unit  :", rate_unit, " age_max:", age_max, "\n")
 cat("  group      :", if (nzchar(group_var)) group_var else "(none)", "\n")
+for (ds in c("household", "births", "deaths", "migration")) {
+  cat(sprintf("  %-10s : %d variable role(s), %d value role(s) mapped\n", ds,
+              length(map_param(ds, "vars")), length(map_param(ds, "vals"))))
+  if (!length(map_param(ds, "vars"))) {
+    note_param(paste0("no variable map supplied for the ", ds,
+                      " data; default column names are used"))
+  }
+}
 if (length(param_notes)) {
   cat("Fell back to defaults:\n", paste0("  - ", param_notes, collapse = "\n"),
       "\n")
@@ -390,10 +469,22 @@ df_pt
 #| label: import-death data
 #| include: false
 
-df_death <- read_param_data("cbs_deaths_data") %>%
+tbl <- params$cbs_deaths_data
+if (is.list(tbl) && !is.data.frame(tbl)) {
+  tbl <- as.data.frame(tbl, stringsAsFactors = FALSE, check.names = FALSE)
+}
+if (!is.data.frame(tbl)) {
+  stop("Dataset param 'cbs_deaths_data' was not supplied. Import it in the app before generating this report.", call. = FALSE)
+}
+df_death <- tbl %>%
   janitor::clean_names() %>%
   janitor::remove_empty() %>%
-  dplyr::rename(sex = death_sex) %>%
+  rename_roles("deaths", list(
+    sex = c("sex", "death_sex"),
+    death_age_y = c("age_years", "death_age_y"), death_age_m = c("age_months", "death_age_m"),
+    death_date = c("date_death_final", "death_date"), death_cause = c("cause_death", "death_cause"),
+    death_place = c("location_death", "death_place"),
+    death_care = c("died_healthcare_yn", "death_care"))) %>%
   ## standardize every date column in one step; tolerates mixed formats
   dplyr::mutate_at(dplyr::vars(tidyselect::matches("date")), linelist::guess_dates,
             error_tolerance = 1) %>%
@@ -406,7 +497,7 @@ df_death <- read_param_data("cbs_deaths_data") %>%
     ## 999 = don't know -> NA
     death_age_y = dplyr::na_if(death_age_y, 999),
     death_age_m = dplyr::na_if(death_age_m, 999),
-    sex = factor(dplyr::na_if(sex, "ND"), levels = c("Male", "Female")),
+    sex = recode_roles(sex, "deaths", "sex", sex_keys, sex_defaults),
     ## age in years as decimal; <5s recorded in months
     age = round(dplyr::case_when(death_age_y == 0 ~ death_age_m/12,
                           TRUE ~ death_age_y), digits = 2),
@@ -418,7 +509,8 @@ df_death <- read_param_data("cbs_deaths_data") %>%
     death_cause = factor(death_cause),
     ## [EDIT] delete if place of death / care-seeking were not collected
     death_place = factor(death_place),
-    death_care = factor(death_care, levels = c("Yes", "No")),
+    death_care = recode_roles(death_care, "deaths", "died_healthcare_yn",
+                              c(Yes = "yes", No = "no"), c(Yes = "Yes", No = "No")),
     ## time variables for plots and period tables
     month = lubridate::floor_date(death_date, "month"),
     epi_wk = aweek::date2week(death_date, floor_day = TRUE, factor = TRUE),
@@ -433,17 +525,26 @@ df_death <- read_param_data("cbs_deaths_data") %>%
 #| label: import-birth data
 #| include: false
 
-df_preg <- read_param_data("cbs_births_data") %>%
+tbl <- params$cbs_births_data
+if (is.list(tbl) && !is.data.frame(tbl)) {
+  tbl <- as.data.frame(tbl, stringsAsFactors = FALSE, check.names = FALSE)
+}
+if (!is.data.frame(tbl)) {
+  stop("Dataset param 'cbs_births_data' was not supplied. Import it in the app before generating this report.", call. = FALSE)
+}
+df_preg <- tbl %>%
   janitor::clean_names() %>%
   janitor::remove_empty() %>%
-  dplyr::rename(sex = birth_sex) %>%
+  rename_roles("births", list(
+    sex = c("birth_sex", "birth_sex"), birth_date = c("preg_date", "birth_date"),
+    preg_stat = c("preg_stat", "preg_stat"), birth_place = c("birth_place", "birth_place"))) %>%
   ## keep completed live births only
   dplyr::mutate(dplyr::across(tidyselect::matches("date"), ~as.Date(lubridate::parse_date_time(.x, 
          orders = c("dmy", "ymd", "mdy", "dmy HM", "ymd HM"), 
          quiet = TRUE))),
     dplyr::across(tidyselect::where(is.character), stringr::str_squish),
     zone = stringr::str_to_title(zone),
-    sex = factor(dplyr::na_if(sex, "ND"), levels = c("Male", "Female")),
+    sex = recode_roles(sex, "births", "birth_sex", sex_keys, sex_defaults),
     ## [EDIT] delete if place of birth was not collected
     birth_place = factor(birth_place),
     month = lubridate::floor_date(birth_date, "month"),
@@ -451,7 +552,8 @@ df_preg <- read_param_data("cbs_births_data") %>%
     epi_date = aweek::week2date(epi_wk, floor_day = TRUE))
 
 ## FIX: filter() had no data argument
-df_birth <- df_preg %>% dplyr::filter(preg_stat == "Birth")
+df_birth <- df_preg %>%
+  dplyr::filter(preg_stat %in% vval("births", "preg_stat", "birth", "Birth"))
 
 
 # tabyl(df_preg$preg_stat)
@@ -465,12 +567,22 @@ df_birth <- df_preg %>% dplyr::filter(preg_stat == "Birth")
 ## Migration events - used descriptively and to judge when population
 ## denominators need updating; the fixed denominators are not adjusted
 ## event by event. Large net migration -> update df_pop.
-df_mig <- read_param_data("cbs_migration_data") %>%
+tbl <- params$cbs_migration_data
+if (is.list(tbl) && !is.data.frame(tbl)) {
+  tbl <- as.data.frame(tbl, stringsAsFactors = FALSE, check.names = FALSE)
+}
+if (!is.data.frame(tbl)) {
+  stop("Dataset param 'cbs_migration_data' was not supplied. Import it in the app before generating this report.", call. = FALSE)
+}
+df_mig <- tbl %>%
   janitor::clean_names() %>%
   janitor::remove_empty() %>%
-  dplyr::rename(sex = mig_sex,
-         age_y = mig_age_y,
-         age_m = mig_age_m) %>%
+  rename_roles("migration", list(
+    sex = c("sex", "mig_sex"),
+    age_y = c("age_years", "mig_age_y"), age_m = c("age_months", "mig_age_m"),
+    mig_type = c("mig_type", "mig_type"),
+    arrive_date = c("arrive_date", "arrive_date"), arrive_reas = c("arrive_reas", "arrive_reas"),
+    depart_date = c("depart_date", "depart_date"), depart_reas = c("depart_reas", "depart_reas"))) %>%
   dplyr::mutate(dplyr::across(tidyselect::matches("date"), ~as.Date(lubridate::parse_date_time(.x, 
          orders = c("dmy", "ymd", "mdy", "dmy HM", "ymd HM"), 
          quiet = TRUE))),
@@ -478,18 +590,24 @@ df_mig <- read_param_data("cbs_migration_data") %>%
     zone = stringr::str_to_title(zone),
     age_y = dplyr::na_if(age_y, 999),
     age_m = dplyr::na_if(age_m, 999),
-    sex = factor(dplyr::na_if(sex, "ND"), levels = c("Male", "Female")),
+    sex = recode_roles(sex, "migration", "sex", sex_keys, sex_defaults),
     age = round(dplyr::case_when(age_y == 0 ~ age_m/12,
                           TRUE ~ age_y), digits = 2),
-    arrive = dplyr::case_when(mig_type %in% c("Arrival", "Both") ~ 1, TRUE ~ 0),
-    depart = dplyr::case_when(mig_type %in% c("Departure", "Both") ~ 1, TRUE ~ 0),
+    arrive = dplyr::case_when(
+      mig_type %in% c(vval("migration", "mig_type", "arrival", "Arrival"),
+                      vval("migration", "mig_type", "both", "Both")) ~ 1, TRUE ~ 0),
+    depart = dplyr::case_when(
+      mig_type %in% c(vval("migration", "mig_type", "departure", "Departure"),
+                      vval("migration", "mig_type", "both", "Both")) ~ 1, TRUE ~ 0),
     ## persons missing/unaccounted for: vital status unknown
     ## (kidnapping, disappearance, detention, arrest)
     missing_pp = dplyr::case_when(
-      depart_reas %in% c("Kidnapping/Disappearance") ~ 1, TRUE ~ 0),
+      depart_reas %in% vval("migration", "depart_reas", "kidnap_disappear",
+                            "Kidnapping/Disappearance") ~ 1, TRUE ~ 0),
     ## displacement flags
     displaced = dplyr::case_when(
-      arrive_reas == "Displaced" | depart_reas == "Displaced" ~ 1,
+      arrive_reas %in% vval("migration", "arrive_reas", "displaced", "Displaced") |
+        depart_reas %in% vval("migration", "depart_reas", "displaced", "Displaced") ~ 1,
       TRUE ~ 0))
 
 # tabyl(df_mig$mig_type)
