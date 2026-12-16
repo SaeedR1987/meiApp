@@ -58,6 +58,38 @@ app_server <- function(input, output, session) {
   report_r <- phrshiny::phr_get_module_reactive("report", session)
   mod_report_group_server("report_group", report_r = report_r,
                           datasets_r = datasets_r, lang_r = lang_r)
+  # Show the RHS / CBS report tabs only when a dataset of that type is loaded
+  survey_types_r <- shiny::reactive({
+    types <- vapply(datasets_r() %||% list(), function(obj) {
+      if (inherits(obj, "MortalityData")) as.character(obj$.mortality_type)[1] else NA_character_
+    }, character(1))
+    unique(stats::na.omit(unname(types)))
+  })
+  shiny::observe({
+    present <- survey_types_r()
+    tabset <- "goals-info_groups"
+    for (g in c("RHS", "CBS")) {
+      if (tolower(g) %in% present) {
+        shiny::showTab(tabset, g, session = session)
+      } else {
+        shiny::hideTab(tabset, g, session = session)
+      }
+    }
+    first <- c("RHS", "CBS")[tolower(c("RHS", "CBS")) %in% present][1]
+    if (!is.na(first) && !isTRUE(shiny::isolate(input[[tabset]]) %in% c("RHS", "CBS")[tolower(c("RHS", "CBS")) %in% present])) {
+      shiny::updateTabsetPanel(session, tabset, selected = first)
+    }
+  })
+  output$report_no_survey <- shiny::renderUI({
+    lang_r()
+    if (length(survey_types_r())) return(NULL)
+    phrshiny::phr_info_panel(
+      phrutils::phr_txt("Load an RHS or CBS mortality dataset to see its report options.",
+                        lang = lang_r(), default = "Load an RHS or CBS mortality dataset to see its report options."),
+      title = phrutils::phr_txt("No survey dataset", lang = lang_r(), default = "No survey dataset")
+    )
+  })
+
   shiny::observe({
     datasets <- datasets_r()
     report <- report_r()

@@ -50,18 +50,23 @@ mod_report_group_server <- function(id, report_r, datasets_r, lang_r = function(
         names(types)[1]
       }
       shiny::div(
-        style = "display:flex; gap:16px; flex-wrap:wrap; margin-bottom:8px;",
+        class = "phr-report-box",
+        report_actions_css(),
+        shiny::div(class = "phr-report-box__title", tx("Report options")),
         shiny::div(
-          style = "min-width:200px; max-width:260px;",
-          shiny::selectInput(ns("type"), tx("Survey dataset"),
-                             choices = type_choices, selected = selected_type,
-                             width = "100%")
-        ),
-        shiny::div(
-          style = "min-width:240px; max-width:340px;",
-          shiny::selectInput(ns("column"), tx("Group results by (household column)"),
-                             choices = c(stats::setNames("", tx("None")), types[[selected_type]]),
-                             selected = current %||% "", width = "100%")
+          style = "display:flex; gap:16px; flex-wrap:wrap;",
+          shiny::div(
+            style = "min-width:200px; max-width:260px; flex:1 1 200px;",
+            shiny::selectInput(ns("type"), tx("Survey dataset"),
+                               choices = type_choices, selected = selected_type,
+                               width = "100%")
+          ),
+          shiny::div(
+            style = "min-width:240px; max-width:340px; flex:1 1 240px;",
+            shiny::selectInput(ns("column"), tx("Group results by (household column)"),
+                               choices = c(stats::setNames("", tx("None")), types[[selected_type]]),
+                               selected = current %||% "", width = "100%")
+          )
         )
       )
     })

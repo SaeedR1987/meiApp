@@ -71,9 +71,13 @@ app_ui <- function(request) {
           tabPanel(textOutput("tab_title_reporting", inline = TRUE), value = "reporting",
                    shiny::tagList(
                      mod_report_actions_ui("reporting"),
-                     mod_report_group_ui("report_group"),
+                     shiny::uiOutput("report_no_survey"),
                      phrshiny::mod_phr_goals_groups_ui(
                        "goals", config = app_goals_config(), collapse = FALSE,
+                       headers = list(
+                         RHS = mod_report_group_ui("report_group"),
+                         CBS = mod_report_pop_actions_ui("reporting")
+                       ),
                        extras = list(CBS = mod_report_pop_table_ui("reporting"))
                      )
                    ))

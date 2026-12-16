@@ -1,9 +1,10 @@
 #' Reporting actions
 #'
-#' Actions container of the Reporting tab: the document selector with its
-#' Generate Document button, and the Import / Export / Save buttons of the CBS
-#' population table. The editable table itself is placed in the CBS tab with
-#' `mod_report_pop_table_ui()`. Saving stores it in the [MortalityReport]
+#' Actions container of the Reporting tab: the report selector with its
+#' Generate Document button. The Import / Export / Save buttons
+#' (`mod_report_pop_actions_ui()`) and the editable table
+#' (`mod_report_pop_table_ui()`) of the CBS population table are placed in the
+#' CBS tab. Saving stores it in the [MortalityReport]
 #' (`set_pop_table()`), from where it reaches the CBS template as the
 #' `pop_table` param.
 #'
@@ -19,12 +20,57 @@ mod_report_actions_ui <- function(id) {
   )
 }
 
+report_actions_css <- function() {
+  shiny::tags$style(shiny::HTML(
+    ".phr-act{min-height:34px; font-size:11px; padding:4px 10px; color:#333;
+       border:1px solid rgba(0,0,0,.15); white-space:nowrap;}
+     .phr-act--blue{background:#d6e8fa;}
+     .phr-act:hover,.phr-act:focus{filter:brightness(.95); color:#222;}
+     .phr-report-actions{display:flex; flex-wrap:nowrap; gap:8px; align-items:center; width:100%;}
+     .phr-report-actions .form-group{margin-bottom:0;}
+     .phr-report-actions .shiny-input-container{width:100%;}
+     .phr-report-actions label.phr-report-label{margin:0; font-weight:600; white-space:nowrap;}
+     .phr-report-box{border:1px solid #ddd; border-radius:4px; background:#fff;
+       padding:8px 12px; margin-bottom:10px;}
+     .phr-report-box .phr-report-box__title{font-weight:600; margin-bottom:6px;}
+     .phr-report-import .form-group{margin-bottom:0;}
+     .phr-report-import .shiny-input-container{width:auto;}
+     .phr-report-import .input-group{display:block;}
+     .phr-report-import .input-group > .form-control,
+     .phr-report-import .progress{display:none;}
+     .phr-report-import .btn-file{border-radius:4px;}"
+  ))
+}
+
+#' @rdname mod_report_actions
+#' @noRd
+mod_report_pop_actions_ui <- function(id) {
+  ns <- shiny::NS(id)
+  shiny::div(
+    class = "phr-report-box",
+    report_actions_css(),
+    shiny::div(class = "phr-report-box__title", phrutils::phr_txt("Population table")),
+    shiny::div(
+      class = "phr-report-actions",
+      shiny::div(
+        class = "phr-report-import",
+        shiny::fileInput(ns("pop_import"), label = NULL,
+                         buttonLabel = phrutils::phr_txt("Import Pop Table"),
+                         placeholder = "", accept = c(".csv", ".xlsx", ".xls"))
+      ),
+      shiny::downloadButton(ns("pop_export"), phrutils::phr_txt("Export Pop Table"),
+                            class = "phr-act phr-act--blue"),
+      shiny::actionButton(ns("pop_save"), phrutils::phr_txt("Save Pop Table"),
+                          class = "phr-act phr-act--blue")
+    )
+  )
+}
+
 #' @rdname mod_report_actions
 #' @noRd
 mod_report_pop_table_ui <- function(id) {
   ns <- shiny::NS(id)
   shiny::tagList(
-    shiny::h4(phrutils::phr_txt("Population table")),
     rhandsontable::rHandsontableOutput(ns("pop_table"))
   )
 }
@@ -87,38 +133,20 @@ mod_report_actions_server <- function(id, lang_r = function() "en") {
       ch <- choices()
       if (!length(ch)) return(NULL)
       phrshiny::phr_actions_panel(
-        shiny::tags$style(shiny::HTML(
-          ".phr-act{min-height:34px; font-size:11px; padding:4px 10px; color:#333;
-             border:1px solid rgba(0,0,0,.15);}
-           .phr-act--blue{background:#d6e8fa;}
-           .phr-act:hover,.phr-act:focus{filter:brightness(.95); color:#222;}
-           .phr-report-actions .form-group{margin-bottom:0;}
-           .phr-report-actions .shiny-input-container{width:auto;}
-           .phr-report-import .input-group{display:block;}
-           .phr-report-import .input-group > .form-control,
-           .phr-report-import .progress{display:none;}
-           .phr-report-import .btn-file{border-radius:4px;}"
-        )),
+        report_actions_css(),
         shiny::div(
           class = "phr-report-actions",
-          style = "display:flex; gap:8px; align-items:center; flex-wrap:wrap;",
+          shiny::tags$label(
+            class = "phr-report-label", `for` = ns("document"),
+            tx("Generate report for")
+          ),
           shiny::div(
-            style = "min-width:240px; max-width:320px;",
+            style = "flex:0 1 280px; min-width:140px;",
             shiny::selectInput(ns("document"), label = NULL, choices = ch,
                                selected = shiny::isolate(input$document), width = "100%")
           ),
           shiny::downloadButton(ns("generate"), tx("Generate Document"),
-                                class = "phr-act phr-act--blue"),
-          shiny::div(
-            class = "phr-report-import",
-            shiny::fileInput(ns("pop_import"), label = NULL,
-                             buttonLabel = tx("Import Pop Table"),
-                             placeholder = "", accept = c(".csv", ".xlsx", ".xls"))
-          ),
-          shiny::downloadButton(ns("pop_export"), tx("Export Pop Table"),
-                                class = "phr-act phr-act--blue"),
-          shiny::actionButton(ns("pop_save"), tx("Save Pop Table"),
-                              class = "phr-act phr-act--blue")
+                                class = "phr-act phr-act--blue")
         )
       )
     })

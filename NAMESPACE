@@ -9,6 +9,7 @@ export(MortalityReport)
 export(MortalityRosterData)
 export(MortalityWomenData)
 export(RHSTool)
+export(mei_placeholder_indicator)
 export(run_app)
 import(shiny)
 importFrom(golem,
